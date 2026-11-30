@@ -2,7 +2,7 @@ import { deepEqual, ok, rejects, throws } from "node:assert";
 import { afterEach, beforeEach, describe, it, vi } from "vitest";
 import { AuthDanceApi } from "../api.ts";
 import { sequence } from "../choreography.ts";
-import type { AuthDanceComponent, AuthDanceComponentContext } from "../component.ts";
+import type { AuthDanceComponentContext } from "../component.ts";
 import { AuthDanceError, InvalidPromptValueError } from "../error.ts";
 import { TEST_ISSUER, TEST_SIGNING_KEYS } from "../fixtures.test.ts";
 import { MemoryIdentityProvider, MemoryKvProvider, MemoryRateLimiterProvider } from "../providers/memory.ts";
@@ -15,6 +15,7 @@ import {
 } from "./cloudflare-turnstile.ts";
 import { PasswordAuthDanceComponent, pbkdf2PasswordHasher } from "./password.ts";
 import { PowAuthDanceComponent, type PowPromptOptions, work } from "./pow.ts";
+import { UsernameAuthDanceComponent } from "./username.ts";
 
 const PEPPER = "tQ3vX9pL2mR7wK5nB8cF1hJ4dG6sA0zE";
 const SECRET = "zdJXI1jwuXW8A19fns0E_B4HSYm7AUHLGlU9WLo8mxs";
@@ -57,15 +58,7 @@ function siteverify(answer: Record<string, unknown> = {}) {
 }
 
 /** An identification that names the identity by a username. It proves nothing. */
-const username: AuthDanceComponent = {
-	kind: "identification",
-	verifiable: false,
-	getPrompt: async (ctx) => ({ kind: "input", name: ctx.name, type: "text", sendable: false }),
-	getIdentityComponent: async (component, value, confirmed) => [
-		{ kind: "identification", component, identification: String(value), confirmed },
-	],
-	verifyPrompt: async (value, ctx) => (await ctx.storage.getIdentityByIdentification(ctx.name, String(value)))?.id ?? false,
-};
+const username = new UsernameAuthDanceComponent();
 
 function api(store: AuthDanceStorage): AuthDanceApi {
 	return new AuthDanceApi({
@@ -228,7 +221,7 @@ describe("CloudflareTurnstileAuthDanceComponent", () => {
 			deepEqual([started.prompt.name, started.prompt.type], ["username", "turnstile"]);
 			const followed = await auth.submitPrompt({ name: "username", value: GOOD_TOKEN, state: started.state });
 			ok("prompt" in followed && followed.prompt.kind === "input");
-			deepEqual([followed.prompt.name, followed.prompt.type], ["username", "text"]);
+			deepEqual([followed.prompt.name, followed.prompt.type], ["username", "username"]);
 			const created = await dance(auth, followed, { username: "john", password: "correct horse" });
 			ok("tokens" in created);
 			vi.stubGlobal("fetch", siteverify());
@@ -269,7 +262,7 @@ describe("CloudflareTurnstileAuthDanceComponent", () => {
 				response = await auth.submitPrompt({ name, value, state: response.state });
 			}
 			ok("tokens" in response);
-			deepEqual(rounds, ["username:turnstile", "username:pow", "username:text", "password:password"]);
+			deepEqual(rounds, ["username:turnstile", "username:pow", "username:username", "password:password"]);
 		});
 
 		it("should refuse the value of the wrapped component without a token", async () => {

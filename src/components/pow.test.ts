@@ -10,6 +10,7 @@ import type { AuthDanceResponse } from "../response.ts";
 import { AuthDanceStorage } from "../storage.ts";
 import { PasswordAuthDanceComponent, pbkdf2PasswordHasher } from "./password.ts";
 import { PowAuthDanceComponent, type PowPromptOptions, verify, WorkAbortedError, work } from "./pow.ts";
+import { UsernameAuthDanceComponent } from "./username.ts";
 
 const PEPPER = "tQ3vX9pL2mR7wK5nB8cF1hJ4dG6sA0zE";
 const SECRET = "zdJXI1jwuXW8A19fns0E_B4HSYm7AUHLGlU9WLo8mxs";
@@ -27,15 +28,20 @@ function context(store = storage(), stateId = "state_test"): AuthDanceComponentC
 }
 
 /** An identification that names the identity by a username. It proves nothing. */
-const username: AuthDanceComponent = {
-	kind: "identification",
-	verifiable: false,
-	getPrompt: async (ctx) => ({ kind: "input", name: ctx.name, type: "text", sendable: false }),
-	getIdentityComponent: async (component, value, confirmed) => [
-		{ kind: "identification", component, identification: String(value), confirmed },
-	],
-	verifyPrompt: async (value, ctx) => (await ctx.storage.getIdentityByIdentification(ctx.name, String(value)))?.id ?? false,
-};
+const username = new UsernameAuthDanceComponent();
+
+/** The username component as a plain object, for a test that changes one of its members. */
+function usernameWith(overrides: Partial<AuthDanceComponent>): AuthDanceComponent {
+	return {
+		kind: username.kind,
+		verifiable: username.verifiable,
+		proves: username.proves,
+		getPrompt: (ctx) => username.getPrompt(ctx),
+		getIdentityComponent: (component, value, confirmed) => username.getIdentityComponent(component, value, confirmed),
+		verifyPrompt: (value, ctx) => username.verifyPrompt(value, ctx),
+		...overrides,
+	};
+}
 
 function api(store: AuthDanceStorage): AuthDanceApi {
 	return new AuthDanceApi({
@@ -216,10 +222,10 @@ describe("PowAuthDanceComponent", () => {
 			const pow = new PowAuthDanceComponent({}, username);
 			deepEqual(pow.kind, "identification");
 			deepEqual(pow.verifiable, false);
-			deepEqual(pow.proves, undefined);
+			deepEqual(pow.proves, false);
 			ok(!pow.verificationComponent);
 			ok(!pow.sendPrompt);
-			const verifiable: AuthDanceComponent = { ...username, verifiable: true, verificationComponent: async () => username };
+			const verifiable = usernameWith({ verifiable: true, verificationComponent: async () => username });
 			const wrapped = new PowAuthDanceComponent({}, verifiable);
 			deepEqual(wrapped.verifiable, true);
 			deepEqual(await wrapped.verificationComponent?.(context()), username);
@@ -233,7 +239,7 @@ describe("PowAuthDanceComponent", () => {
 			deepEqual([started.prompt.name, started.prompt.type], ["username", "pow"]);
 			const followed = await passPow(auth, started);
 			ok("prompt" in followed && followed.prompt.kind === "input");
-			deepEqual([followed.prompt.name, followed.prompt.type], ["username", "text"]);
+			deepEqual([followed.prompt.name, followed.prompt.type], ["username", "username"]);
 			const created = await dance(auth, followed, { username: "john", password: "correct horse" });
 			ok("tokens" in created);
 			const signedIn = await dance(auth, await auth.signIn(), { username: "john", password: "correct horse" });
@@ -267,8 +273,7 @@ describe("PowAuthDanceComponent", () => {
 
 		it("should keep the pass in the state, and give the wrapped component its own data", async () => {
 			const seen: unknown[] = [];
-			const twoRounds: AuthDanceComponent = {
-				...username,
+			const twoRounds = usernameWith({
 				followPrompt: async (value, ctx) => {
 					seen.push(ctx.followUp);
 					return ctx.followUp === undefined ? { prompt: await username.getPrompt(ctx), followUp: { first: value } } : undefined;
@@ -277,7 +282,7 @@ describe("PowAuthDanceComponent", () => {
 					seen.push(ctx.followUp);
 					return username.verifyPrompt(value, ctx);
 				},
-			};
+			});
 			const pow = new PowAuthDanceComponent({ difficulty: 6 }, twoRounds);
 			const ctx = { ...context(), name: "username" };
 			const { challenge, difficulty } = promptOptions(await pow.getPrompt(ctx));

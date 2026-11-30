@@ -88,6 +88,10 @@
 			"types": "./dist/src/components/totp.d.ts",
 			"import": "./dist/src/components/totp.js"
 		},
+		"./components/username": {
+			"types": "./dist/src/components/username.d.ts",
+			"import": "./dist/src/components/username.js"
+		},
 		"./components/webauthn": {
 			"types": "./dist/src/components/webauthn.d.ts",
 			"import": "./dist/src/components/webauthn.js"

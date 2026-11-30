@@ -1,6 +1,6 @@
 ---
 title: auth-dance/components/*
-description: The shipped components for email, one-time codes, passwords, TOTP, passkeys, policies, proofs of work, Cloudflare Turnstile, OAuth 2.0 and OpenID Connect, with every option.
+description: The shipped components for email, usernames, one-time codes, passwords, TOTP, passkeys, policies, proofs of work, Cloudflare Turnstile, OAuth 2.0 and OpenID Connect, with every option.
 order: 6
 ---
 
@@ -9,6 +9,7 @@ Each component lives at its own import path. Register an instance under a name i
 | Import path                       | Class                          | `kind`           | Proves | Verifiable | Prompt types |
 | --------------------------------- | ------------------------------ | ---------------- | ------ | ---------- | ------------ |
 | `auth-dance/components/email`     | `EmailAuthDanceComponent`      | identification   | No     | Yes        | `email`, then `otp` |
+| `auth-dance/components/username`  | `UsernameAuthDanceComponent`   | identification   | No     | No         | `username` |
 | `auth-dance/components/otp`       | `OtpAuthDanceComponent`        | challenge        | Yes    | No         | `otp` |
 | `auth-dance/components/password`  | `PasswordAuthDanceComponent`   | challenge        | Yes    | No         | `password` |
 | `auth-dance/components/totp`      | `TotpAuthDanceComponent`       | challenge        | Yes    | Yes        | `totp-key`, `totp` |
@@ -45,6 +46,31 @@ For a sign-in by email address and code, put the step named by `challenge` right
 The component stores and looks up each email address in the form `normalizeEmailAddress(value, options?)` gives: trimmed, in NFC, and in lower case, the local part included unless `preserveLocalCase` is set. It returns `null` for a value that is not one email address.
 
 `normalizeEmailIdentifications(storage, component, options?)` rewrites the identifications that versions before rc.5 stored as typed. It returns `{ updated, collisions }`. It changes nothing in a collision group, two identities for one inbox, so a person decides which account stays. Run it one time, with the options the component uses.
+
+## `username`
+
+```ts
+import { UsernameAuthDanceComponent } from "auth-dance/components/username";
+
+new UsernameAuthDanceComponent({ minLength: 3, maxLength: 32 });
+```
+
+A username as the step that resolves the identity. It contributes one identification record that holds the username. The component has no verification, so the library confirms the record at once.
+
+In a sign-in, the username names an identity and proves nothing. Follow it with a step that proves control, for example `sequence("username", "password")`. A sign-up with a username that another identity holds fails with `IDENTIFICATION_TAKEN`.
+
+The prompt has the type `username`, and its `options` hold `minLength` and `maxLength`, so the client can check the value before it submits it.
+
+| Option         | Type      | Default | Description |
+| -------------- | --------- | ------- | ----------- |
+| `minLength`    | `number`  | `3`     | The fewest characters, after normalization, in code points. |
+| `maxLength`    | `number`  | `32`    | The most characters, after normalization, in code points. |
+| `pattern`      | `RegExp`  | `DEFAULT_USERNAME_PATTERN` | The pattern the normalized username must match. The default accepts ASCII letters and digits, with `.`, `_` and `-` inside only. |
+| `preserveCase` | `boolean` | `false` | Keeps the case. Without it, `Ada` and `ada` name one identity. |
+
+The component stores and looks up each username in the form `normalizeUsername(value, options?)` gives: trimmed, in NFKC, and in lower case unless `preserveCase` is set. NFKC makes a full-width `Ａｄａ` and `Ada` one name. The function returns `null` for a value that is not one username. The constructor throws `TypeError` for a `minLength` that is not an integer of 1 or more, or a `maxLength` smaller than `minLength`.
+
+> **Note:** A `pattern` that accepts letters of other scripts also accepts two names that look the same and are different, `аda` with a Cyrillic `а` and `ada` for example. Accept them only when you can find and refuse such look-alikes.
 
 ## `otp`
 
