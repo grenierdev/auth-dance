@@ -31,6 +31,27 @@ export interface AuthDanceComponentContext {
 	 * of a recovery dance never reads one. In a `recover` flow, a prompt with an identity collects the replacement.
 	 */
 	identity?: AuthDanceIdentity;
+	/**
+	 * What `followPrompt` of this step kept for its next round, as {@link AuthDanceFollowUp.followUp}. The library
+	 * keeps it in the encrypted state, and gives it only to the step that wrote it. It is absent in the first round of
+	 * a step, and after a round that kept nothing.
+	 *
+	 * The library also gives it to `verifyPrompt` and `getIdentityComponent` when they judge the last value of the step.
+	 * The client can replay a state, so a step can see the same data more than one time.
+	 */
+	followUp?: unknown;
+}
+
+/** What `followPrompt` answers to start another round of the same step. */
+export interface AuthDanceFollowUp {
+	/** The next prompt of the step. The library gives it the name of the step. */
+	prompt: AuthDancePromptInput;
+	/**
+	 * What the step keeps for its next round. A JSON value. The library writes it to the encrypted state, and gives it
+	 * back as `context.followUp`. The client cannot read it or change it. Keep it small: the state travels with each
+	 * request.
+	 */
+	followUp?: unknown;
 }
 
 /**
@@ -82,18 +103,21 @@ export interface AuthDanceComponent {
 	 * example.
 	 *
 	 * The library calls this method first, each time the owner answers the prompt of the step. When it returns a
-	 * prompt, the library answers with that prompt and the same state, so the next answer comes to the same step and
-	 * to this method again. The library keeps nothing of `value`: keep what the next round needs in the key-value
-	 * store, under `context.stateId`. The library never calls this method for the answer to a validation.
+	 * follow-up, the library answers with its prompt, and the choreography does not move, so the next answer comes to
+	 * the same step and to this method again. The library writes `followUp` of the answer to the encrypted state, and
+	 * gives it back as `context.followUp` in the next round. Keep there what the next round needs. The library never
+	 * calls this method for the answer to a validation.
 	 *
 	 * The library gives the prompt the name of the step. Each round is one hit against the `verify` bucket.
 	 *
 	 * @param value What the owner submitted.
 	 * @param context The context of the step. In a sign-in and in a step of a recovery dance it holds no identity, as
-	 * for `getPrompt`, so the next prompt tells nothing about an identity.
-	 * @returns The next prompt of the step, or nothing to let the library judge `value` as usual.
+	 * for `getPrompt`, so the next prompt tells nothing about an identity. `context.followUp` holds what the last
+	 * round kept.
+	 * @returns The next prompt of the step and what to keep for the next round, or nothing to let the library judge
+	 * `value` as usual.
 	 */
-	followPrompt?(value: unknown, context: AuthDanceComponentContext): Promise<AuthDancePromptInput | undefined>;
+	followPrompt?(value: unknown, context: AuthDanceComponentContext): Promise<AuthDanceFollowUp | undefined>;
 	/**
 	 * Tells whether the identity needs nothing more from this step. The library then goes past the step without a
 	 * prompt. The skipped step counts as done on the path, and the library calls neither `verifyPrompt` nor

@@ -14,6 +14,7 @@ import {
 	TURNSTILE_SITEVERIFY_URL,
 } from "./cloudflare-turnstile.ts";
 import { PasswordAuthDanceComponent, pbkdf2PasswordHasher } from "./password.ts";
+import { PowAuthDanceComponent, type PowPromptOptions, work } from "./pow.ts";
 
 const PEPPER = "tQ3vX9pL2mR7wK5nB8cF1hJ4dG6sA0zE";
 const SECRET = "zdJXI1jwuXW8A19fns0E_B4HSYm7AUHLGlU9WLo8mxs";
@@ -191,6 +192,91 @@ describe("CloudflareTurnstileAuthDanceComponent", () => {
 			const started = await auth.signIn();
 			await rejects(
 				() => auth.submitPrompt({ name: "turnstile", value: "bad-token", state: started.state }),
+				(error) => error instanceof AuthDanceError && error.code === "INVALID_PROMPT_VALUE",
+			);
+		});
+	});
+
+	describe("as a wrapper", () => {
+		function wrappedApi(store: AuthDanceStorage): AuthDanceApi {
+			return new AuthDanceApi({
+				channels: {},
+				choreography: sequence("username", "password"),
+				components: {
+					username: new CloudflareTurnstileAuthDanceComponent({ siteKey: SITE_KEY, secretKey: SECRET_KEY }, username),
+					password: new PasswordAuthDanceComponent(PEPPER, pbkdf2PasswordHasher(1)),
+				},
+				secret: SECRET,
+				keys: TEST_SIGNING_KEYS,
+				tokens: { issuer: TEST_ISSUER },
+				storage: store,
+			});
+		}
+
+		it("should take the kind and the flags of the wrapped component", () => {
+			const component = new CloudflareTurnstileAuthDanceComponent({ siteKey: SITE_KEY, secretKey: SECRET_KEY }, username);
+			deepEqual(component.kind, "identification");
+			deepEqual(component.verifiable, false);
+			ok(!component.verificationComponent);
+		});
+
+		it("should ask for the token, then for the value of the wrapped component, in the same step", async () => {
+			const store = storage();
+			const auth = wrappedApi(store);
+			const started = await auth.signUp();
+			ok("prompt" in started && started.prompt.kind === "input");
+			deepEqual([started.prompt.name, started.prompt.type], ["username", "turnstile"]);
+			const followed = await auth.submitPrompt({ name: "username", value: GOOD_TOKEN, state: started.state });
+			ok("prompt" in followed && followed.prompt.kind === "input");
+			deepEqual([followed.prompt.name, followed.prompt.type], ["username", "text"]);
+			const created = await dance(auth, followed, { username: "john", password: "correct horse" });
+			ok("tokens" in created);
+			vi.stubGlobal("fetch", siteverify());
+			const signedIn = await dance(auth, await auth.signIn(), { username: "john", password: "correct horse" });
+			ok("tokens" in signedIn);
+			deepEqual(signedIn.identity.id, created.identity.id);
+		});
+
+		it("should wrap a proof of work that wraps the identification, in one step", async () => {
+			const auth = new AuthDanceApi({
+				channels: {},
+				choreography: sequence("username", "password"),
+				components: {
+					username: new CloudflareTurnstileAuthDanceComponent(
+						{ siteKey: SITE_KEY, secretKey: SECRET_KEY },
+						new PowAuthDanceComponent({ difficulty: 6 }, username),
+					),
+					password: new PasswordAuthDanceComponent(PEPPER, pbkdf2PasswordHasher(1)),
+				},
+				secret: SECRET,
+				keys: TEST_SIGNING_KEYS,
+				tokens: { issuer: TEST_ISSUER },
+				storage: storage(),
+			});
+			let response: AuthDanceResponse = await auth.signUp();
+			const rounds: string[] = [];
+			while ("prompt" in response) {
+				ok(response.prompt.kind === "input");
+				const { name, type, options } = response.prompt;
+				rounds.push(`${name}:${type}`);
+				const pow = options as unknown as PowPromptOptions;
+				const value =
+					type === "turnstile"
+						? GOOD_TOKEN
+						: type === "pow"
+							? await work(pow.challenge, pow.difficulty)
+							: { username: "john", password: "correct horse" }[name];
+				response = await auth.submitPrompt({ name, value, state: response.state });
+			}
+			ok("tokens" in response);
+			deepEqual(rounds, ["username:turnstile", "username:pow", "username:text", "password:password"]);
+		});
+
+		it("should refuse the value of the wrapped component without a token", async () => {
+			const auth = wrappedApi(storage());
+			const started = await auth.signUp();
+			await rejects(
+				() => auth.submitPrompt({ name: "username", value: "john", state: started.state }),
 				(error) => error instanceof AuthDanceError && error.code === "INVALID_PROMPT_VALUE",
 			);
 		});

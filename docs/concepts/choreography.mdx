@@ -70,6 +70,8 @@ Each component declares a `kind`. The kind says what the step adds to an identit
 
 A step that proves nothing can come before the step that resolves the identity, a proof of work or a Cloudflare Turnstile challenge for example: `sequence("pow", "email", "password")`. That step runs with no identity. A step that proves control needs the identity it proves, so it must come at or after the first identification of the path.
 
+A proof of work and a Cloudflare Turnstile challenge can also wrap another component, and so take no step of their own: `sequence("email", "password")`, where the `email` step asks for the proof of work first. See [A gate around a component](/docs/reference/components#a-gate-around-a-component).
+
 ## Proof of control
 
 > **Note:** Every complete path of the choreography needs one step that proves control, at or after its first identification. The constructor of the server raises `InvalidChoreographyError` for a path without one, and for a path that proves control before its first identification.

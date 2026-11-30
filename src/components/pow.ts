@@ -1,7 +1,6 @@
 import type { AuthDanceComponent, AuthDanceComponentContext } from "../component.ts";
-import { InvalidPromptValueError } from "../error.ts";
-import type { AuthDanceIdentity, AuthDanceIdentityComponent } from "../identity.ts";
 import type { AuthDancePromptInput } from "../prompt.ts";
+import { GateAuthDanceComponent } from "./gate.ts";
 
 /** The digests that a proof of work can use. Each digest has a length that is a multiple of 32 bits. */
 export type PowAlgorithm = "SHA-1" | "SHA-256" | "SHA-384" | "SHA-512";
@@ -188,36 +187,43 @@ type PendingChallenge = PowPromptOptions;
  * nonce one time only: it deletes the key when it checks a nonce, also when the nonce is wrong. After a wrong nonce,
  * the client gets a new challenge from the next prompt.
  *
- * The step proves nothing about the owner, so `proves` is `false`, and the step resolves no identity. It can come
- * before the first identification of a path, for example `sequence("pow", "email", "password")`. There, the client
- * does the work before the server looks up any identity. Before an identity resolves, the `verify` rate limit has no
- * identity to count against, so only the limits by address apply. A step that proves control must still come at or
- * after the first identification.
+ * The component works as a dedicated step or as a wrapper around another component.
  *
- * The record is a challenge with no data. It keeps no secret.
+ * - **A dedicated step.** The step proves nothing about the owner, so `proves` is `false`, and the step resolves no
+ *   identity. It can come before the first identification of a path, for example
+ *   `sequence("pow", "email", "password")`. The record is a challenge with no data. It keeps no secret.
+ * - **A wrapper.** Give the wrapped component as the last argument, and register the result under the name of the
+ *   wrapped component: `sequence("email", "password")`. The first prompt of the step is the proof of work. After a
+ *   correct nonce, the step answers with the prompt of the wrapped component, and the wrapped component then judges
+ *   the next answer. The step has the kind, the flags and the verification of the wrapped component. The state
+ *   keeps the pass, so the challenge is the only record in KV. See {@link GateAuthDanceComponent}.
+ *
+ * In both modes the client does the work before the server looks up any identity. Before an identity resolves, the
+ * `verify` rate limit has no identity to count against, so only the limits by address apply.
  *
  * @example
  * ```ts
+ * // A dedicated step: sequence("pow", "email", "password")
  * new PowAuthDanceComponent({ difficulty: 18 });
+ * // A wrapper: sequence("email", "password")
+ * new PowAuthDanceComponent({ difficulty: 18 }, new EmailAuthDanceComponent({ channel: "email", challenge: "otp" }));
  * ```
  */
-export class PowAuthDanceComponent implements AuthDanceComponent {
-	/** The record kind the component contributes to an identity. A proof of work never resolves an identity. */
-	readonly kind: AuthDanceIdentityComponent["kind"] = "challenge";
-	/** A nonce has no value to prove control of, so the class declares no `verificationComponent`. */
-	readonly verifiable = false;
-	/** Any client can do the work, so an accepted nonce proves nothing about the owner. */
-	readonly proves = false;
+export class PowAuthDanceComponent extends GateAuthDanceComponent {
+	protected readonly refusal = "proof-of-work nonce does not solve the challenge";
 	#difficulty: number;
 	#algorithm: PowAlgorithm;
 	#ttl: number;
 
 	/**
 	 * @param options The difficulty, the digest and the time to live of a challenge.
+	 * @param wrapped The component that the proof of work comes before, in the same step. Without it, the proof of work
+	 * is a dedicated step.
 	 * @throws {TypeError} When `difficulty` is not an integer from 1 to the length of the digest in bits, or `ttl` is
 	 * not a positive number.
 	 */
-	constructor(options: PowAuthDanceComponentOptions = {}) {
+	constructor(options: PowAuthDanceComponentOptions = {}, wrapped?: AuthDanceComponent) {
+		super(wrapped);
 		this.#algorithm = options.algorithm ?? "SHA-256";
 		this.#difficulty = options.difficulty ?? 16;
 		this.#ttl = options.ttl ?? 300;
@@ -234,13 +240,13 @@ export class PowAuthDanceComponent implements AuthDanceComponent {
 	}
 
 	/**
-	 * Describes the input that the client renders. The input is not sendable.
+	 * Describes the proof of work that the client renders. The input is not sendable.
 	 *
 	 * The first call of a dance step writes a new challenge to KV. A later call in the time to live gives back the same
 	 * challenge, so the prompts of a choice and a new render of the step do not cancel the work of the client.
 	 * @returns One input of the type `pow`, whose `options` is a {@link PowPromptOptions}.
 	 */
-	async getPrompt(context: AuthDanceComponentContext): Promise<AuthDancePromptInput> {
+	protected async gatePrompt(context: AuthDanceComponentContext): Promise<AuthDancePromptInput> {
 		let pending = await this.#pending(context);
 		if (!pending) {
 			const bytes = crypto.getRandomValues(new Uint8Array(16));
@@ -261,39 +267,13 @@ export class PowAuthDanceComponent implements AuthDanceComponent {
 	}
 
 	/**
-	 * Builds the challenge record of a sign-up, an enroll, a rotate or a recover. A sign-up calls no `verifyPrompt`, so
-	 * this method checks the nonce itself.
-	 * @param component The component name that the record carries.
-	 * @param value The nonce that the owner submitted.
-	 * @param confirmed Whether the record starts as confirmed.
-	 * @returns One challenge record with no data.
-	 * @throws {InvalidPromptValueError} When the nonce does not solve the challenge, or no challenge is valid.
-	 */
-	async getIdentityComponent(
-		component: string,
-		value: unknown,
-		confirmed: boolean,
-		context: AuthDanceComponentContext,
-	): Promise<AuthDanceIdentityComponent[]> {
-		if (!(await this.#consume(value, context))) {
-			throw new InvalidPromptValueError("proof-of-work nonce does not solve the challenge");
-		}
-		return [{ kind: "challenge", component, confirmed }];
-	}
-
-	/**
-	 * Checks the nonce against the challenge in KV, then deletes the key.
+	 * Checks the nonce against the challenge in KV, then deletes the key. The delete comes before the check, so one
+	 * challenge gets one answer only.
 	 * @param value The nonce that the owner submitted.
 	 * @returns `true` when the nonce solves the challenge. `false` for a wrong nonce, for a value that is not a
-	 * non-negative safe integer, and when no challenge is valid. This method never returns an identity id.
+	 * non-negative safe integer, and when no challenge is valid.
 	 */
-	async verifyPrompt(value: unknown, context: AuthDanceComponentContext): Promise<boolean | AuthDanceIdentity["id"]> {
-		return this.#consume(value, context);
-	}
-
-	// Reads the challenge, deletes it, and checks the nonce. The delete comes before the check, so one challenge gets one
-	// answer only.
-	async #consume(value: unknown, context: AuthDanceComponentContext): Promise<boolean> {
+	protected async passGate(value: unknown, context: AuthDanceComponentContext): Promise<boolean> {
 		const pending = await this.#pending(context);
 		if (!pending) {
 			return false;

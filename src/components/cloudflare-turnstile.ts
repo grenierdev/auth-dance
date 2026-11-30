@@ -1,14 +1,12 @@
 import type { AuthDanceComponent, AuthDanceComponentContext } from "../component.ts";
-import { InvalidPromptValueError } from "../error.ts";
-import type { AuthDanceIdentity, AuthDanceIdentityComponent } from "../identity.ts";
 import type { AuthDancePromptInput } from "../prompt.ts";
+import { GateAuthDanceComponent } from "./gate.ts";
 
 /** The endpoint that checks a Turnstile token. */
 export const TURNSTILE_SITEVERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
 
 // Cloudflare documents 2048 characters as the maximum length of a token.
 const MAX_TOKEN_LENGTH = 2048;
-
 /** Options for {@link CloudflareTurnstileAuthDanceComponent}. */
 export interface CloudflareTurnstileAuthDanceComponentOptions {
 	/** The site key of the widget. The prompt gives it to the client. It is not a secret. */
@@ -50,13 +48,22 @@ interface SiteverifyResponse {
  * The step slows down a bot that sends many sign-ups or many sign-in attempts.
  *
  * The prompt has the type `turnstile`, and its `options` is a {@link CloudflareTurnstilePromptOptions}. The component
- * keeps no record in KV. Cloudflare accepts a token one time only, and for 300 seconds. After a refused token, the
+ * keeps no token in KV. Cloudflare accepts a token one time only, and for 300 seconds. After a refused token, the
  * client resets the widget and submits a new token.
  *
- * The step proves nothing about the owner, so `proves` is `false`, and the step resolves no identity. It can come
- * before the first identification of a path, for example `sequence("turnstile", "email", "password")`. Before an
- * identity resolves, the `verify` rate limit has no identity to count against, so only the limits by address apply. A
- * step that proves control must still come at or after the first identification.
+ * The component works as a dedicated step or as a wrapper around another component.
+ *
+ * - **A dedicated step.** The step proves nothing about the owner, so `proves` is `false`, and the step resolves no
+ *   identity. It can come before the first identification of a path, for example
+ *   `sequence("turnstile", "email", "password")`.
+ * - **A wrapper.** Give the wrapped component as the last argument, and register the result under the name of the
+ *   wrapped component: `sequence("email", "password")`. The first prompt of the step is the widget. After an accepted
+ *   token, the step answers with the prompt of the wrapped component, and the wrapped component then judges the next
+ *   answer. The step has the kind, the flags and the verification of the wrapped component. The state keeps the
+ *   pass. See {@link GateAuthDanceComponent}.
+ *
+ * Before an identity resolves, the `verify` rate limit has no identity to count against, so only the limits by address
+ * apply.
  *
  * The component context holds no address, so the component does not send `remoteip` to Cloudflare.
  *
@@ -65,21 +72,20 @@ interface SiteverifyResponse {
  *
  * @example
  * ```ts
- * new CloudflareTurnstileAuthDanceComponent({
+ * const options = {
  *   siteKey: env.TURNSTILE_SITE_KEY,
  *   secretKey: env.TURNSTILE_SECRET_KEY,
  *   action: "sign-in",
  *   hostnames: ["app.example.com"],
- * });
+ * };
+ * // A dedicated step: sequence("turnstile", "email", "password")
+ * new CloudflareTurnstileAuthDanceComponent(options);
+ * // A wrapper: sequence("email", "password")
+ * new CloudflareTurnstileAuthDanceComponent(options, new EmailAuthDanceComponent({ channel: "email", challenge: "otp" }));
  * ```
  */
-export class CloudflareTurnstileAuthDanceComponent implements AuthDanceComponent {
-	/** The record kind the component contributes to an identity. A Turnstile challenge never resolves an identity. */
-	readonly kind: AuthDanceIdentityComponent["kind"] = "challenge";
-	/** A token has no value to prove control of, so the class declares no `verificationComponent`. */
-	readonly verifiable = false;
-	/** A token tells that a browser passed the challenge, and proves nothing about the owner. */
-	readonly proves = false;
+export class CloudflareTurnstileAuthDanceComponent extends GateAuthDanceComponent {
+	protected readonly refusal = "Cloudflare Turnstile refused the token";
 	#siteKey: string;
 	#secretKey: string;
 	#action: string | undefined;
@@ -89,10 +95,13 @@ export class CloudflareTurnstileAuthDanceComponent implements AuthDanceComponent
 	/**
 	 * @param options The keys of the widget, the action and the hostnames that the server checks, and the time that
 	 * the server waits for Cloudflare.
+	 * @param wrapped The component that the widget comes before, in the same step. Without it, the widget is a dedicated
+	 * step.
 	 * @throws {TypeError} When a key is empty, `action` has more than 32 characters or a character that is not a
 	 * letter, a digit, `_` or `-`, `hostnames` is empty, or `timeout` is not a positive number.
 	 */
-	constructor(options: CloudflareTurnstileAuthDanceComponentOptions) {
+	constructor(options: CloudflareTurnstileAuthDanceComponentOptions, wrapped?: AuthDanceComponent) {
+		super(wrapped);
 		if (!options.siteKey) {
 			throw new TypeError("siteKey must not be empty");
 		}
@@ -117,10 +126,10 @@ export class CloudflareTurnstileAuthDanceComponent implements AuthDanceComponent
 	}
 
 	/**
-	 * Describes the input that the client renders. The input is not sendable.
+	 * Describes the widget that the client renders. The input is not sendable.
 	 * @returns One input of the type `turnstile`, whose `options` is a {@link CloudflareTurnstilePromptOptions}.
 	 */
-	async getPrompt(context: AuthDanceComponentContext): Promise<AuthDancePromptInput> {
+	protected async gatePrompt(context: AuthDanceComponentContext): Promise<AuthDancePromptInput> {
 		const options: CloudflareTurnstilePromptOptions = { siteKey: this.#siteKey };
 		if (this.#action !== undefined) {
 			options.action = this.#action;
@@ -135,41 +144,14 @@ export class CloudflareTurnstileAuthDanceComponent implements AuthDanceComponent
 	}
 
 	/**
-	 * Builds the challenge record of a sign-up, an enroll, a rotate or a recover. A sign-up calls no `verifyPrompt`, so
-	 * this method checks the token itself.
-	 * @param component The component name that the record carries.
-	 * @param value The token that the owner submitted.
-	 * @param confirmed Whether the record starts as confirmed.
-	 * @returns One challenge record with no data.
-	 * @throws {InvalidPromptValueError} When Cloudflare refuses the token.
-	 * @throws {Error} When the siteverify endpoint does not answer, or answers with an HTTP error.
-	 */
-	async getIdentityComponent(
-		component: string,
-		value: unknown,
-		confirmed: boolean,
-		_context: AuthDanceComponentContext,
-	): Promise<AuthDanceIdentityComponent[]> {
-		if (!(await this.#siteverify(value))) {
-			throw new InvalidPromptValueError("Cloudflare Turnstile refused the token");
-		}
-		return [{ kind: "challenge", component, confirmed }];
-	}
-
-	/**
-	 * Sends the token to the siteverify endpoint of Cloudflare.
+	 * Sends the token to the siteverify endpoint of Cloudflare. A value that cannot be a token gets `false` before the
+	 * request.
 	 * @param value The token that the owner submitted.
 	 * @returns `true` when Cloudflare accepts the token, and the action and the hostname agree with the options.
-	 * `false` for a value that is not a string of 1 to 2048 characters, and for a token that Cloudflare refuses. This
-	 * method never returns an identity id.
+	 * `false` for a value that is not a string of 1 to 2048 characters, and for a token that Cloudflare refuses.
 	 * @throws {Error} When the siteverify endpoint does not answer, or answers with an HTTP error.
 	 */
-	async verifyPrompt(value: unknown, _context: AuthDanceComponentContext): Promise<boolean | AuthDanceIdentity["id"]> {
-		return this.#siteverify(value);
-	}
-
-	// Checks the token with Cloudflare. Returns `false` before the request for a value that cannot be a token.
-	async #siteverify(value: unknown): Promise<boolean> {
+	protected async passGate(value: unknown, _context: AuthDanceComponentContext): Promise<boolean> {
 		if (typeof value !== "string" || value.length === 0 || value.length > MAX_TOKEN_LENGTH) {
 			return false;
 		}

@@ -25,7 +25,7 @@ import {
 	isScopeToken,
 	resolveClaims,
 } from "./claims.ts";
-import type { AuthDanceComponent, AuthDanceComponentContext } from "./component.ts";
+import type { AuthDanceComponent, AuthDanceComponentContext, AuthDanceFollowUp } from "./component.ts";
 import { OtpAuthDanceComponent } from "./components/otp.ts";
 import {
 	AuthDanceError,
@@ -84,6 +84,7 @@ import {
 	AuthDanceState,
 	type AuthDanceStateDelete,
 	type AuthDanceStateEnroll,
+	type AuthDanceStateFollowUp,
 	type AuthDanceStateRecover,
 	type AuthDanceStateRotate,
 	type AuthDanceStateSignIn,
@@ -580,8 +581,8 @@ export class AuthDanceApi {
 		return recovery;
 	}
 
-	// A component can answer a submitted value with another prompt of the same step. The state does not change, so
-	// the next answer comes to the same step.
+	// A component can answer a submitted value with another prompt of the same step. The choreography does not move,
+	// so the next answer comes to the same step. The state carries what the round kept, for that step only.
 	async #followPrompt(
 		authComponent: AuthDanceComponent,
 		name: string,
@@ -590,14 +591,20 @@ export class AuthDanceApi {
 		state: AuthDanceState,
 		expireAt: Date,
 	): Promise<AuthDanceResponseState | undefined> {
-		const prompt: unknown = await authComponent.followPrompt?.(value, ctx);
-		if (prompt === undefined || prompt === null) {
+		const followUp: unknown = await authComponent.followPrompt?.(value, ctx);
+		if (followUp === undefined || followUp === null) {
 			return undefined;
 		}
-		if (typeof prompt !== "object" || (prompt as AuthDancePromptInput).kind !== "input") {
-			throw new TypeError(`followPrompt of ${name} must return one input prompt, or nothing`);
+		const prompt: unknown = typeof followUp === "object" ? (followUp as AuthDanceFollowUp).prompt : undefined;
+		if (typeof prompt !== "object" || prompt === null || (prompt as AuthDancePromptInput).kind !== "input") {
+			throw new TypeError(`followPrompt of ${name} must return one input prompt in a follow-up, or nothing`);
 		}
-		return { state: await this.#encryptState(state, expireAt), prompt: { ...(prompt as AuthDancePromptInput), name }, expireAt };
+		const data = (followUp as AuthDanceFollowUp).followUp;
+		return {
+			state: await this.#encryptState(state, expireAt, data === undefined ? { component: name } : { component: name, data }),
+			prompt: { ...(prompt as AuthDancePromptInput), name },
+			expireAt,
+		};
 	}
 
 	// Whether an accepted value of the component proves control, and does not only name an identity.
@@ -1268,7 +1275,14 @@ export class AuthDanceApi {
 			stateId: state.id,
 			flow: "sign-in",
 			identity,
+			followUp: this.#followUpOf(state, component),
 		};
+	}
+
+	// What the round in progress kept, for the step that wrote it only. A choice can offer another step with the same
+	// state.
+	#followUpOf(state: { followUp?: AuthDanceStateFollowUp }, component: string): unknown {
+		return state.followUp?.component === component ? state.followUp.data : undefined;
 	}
 
 	#signUpContext(state: AuthDanceStateSignUp, component: string): AuthDanceComponentContext {
@@ -1282,6 +1296,7 @@ export class AuthDanceApi {
 				data: {},
 				components: state.components,
 			},
+			followUp: this.#followUpOf(state, component),
 		};
 	}
 
@@ -1381,6 +1396,7 @@ export class AuthDanceApi {
 			stateId: state.id,
 			flow: "enroll",
 			identity: { ...identity, components: [...state.components, ...identity.components] },
+			followUp: this.#followUpOf(state, state.component),
 		};
 	}
 
@@ -1426,6 +1442,7 @@ export class AuthDanceApi {
 			stateId: state.id,
 			flow: "rotate",
 			identity: { ...identity, components: [...state.components, ...identity.components] },
+			followUp: this.#followUpOf(state, state.component),
 		};
 	}
 
@@ -1496,6 +1513,7 @@ export class AuthDanceApi {
 			stateId: state.id,
 			flow: "recover",
 			identity: identity && { ...identity, components: [...state.components, ...identity.components] },
+			followUp: this.#followUpOf(state, component),
 		};
 	}
 
@@ -1672,8 +1690,10 @@ export class AuthDanceApi {
 	}
 
 	// The issuer must travel as the `iss` claim. #decryptState checks that claim.
-	#encryptState(state: AuthDanceState, expireAt: Date): Promise<string> {
-		return new EncryptJWT({ state })
+	//
+	// A round in progress lasts one response only: the next state keeps `followUp` only when #followPrompt gives it.
+	#encryptState(state: AuthDanceState, expireAt: Date, followUp?: AuthDanceStateFollowUp): Promise<string> {
+		return new EncryptJWT({ state: { ...state, followUp } })
 			.setProtectedHeader({ alg: "dir", enc: "A256GCM" })
 			.setIssuer(this.#issuer)
 			.setIssuedAt()
@@ -2159,7 +2179,7 @@ export class AuthDanceApi {
 	 * `true` as their confirmation. A subscribe stores the recipient and moves to its one-time code.
 	 *
 	 * A component that declares `followPrompt` can answer a value with another prompt of the same step. The state
-	 * then names the same step, and the next answer goes to that step again.
+	 * then names the same step and carries what the round kept, and the next answer goes to that step again.
 	 *
 	 * When the collected value still needs proof of control, the answer is a validation prompt. Answer that prompt
 	 * with this same method. On success the value becomes confirmed. A rotate and a recover answer twice, the first

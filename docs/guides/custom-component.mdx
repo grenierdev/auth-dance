@@ -31,18 +31,27 @@ Two rules apply.
 
 ## A step of two rounds
 
-A step usually has one prompt and one answer. A component that declares `followPrompt` can ask again: the library calls it first with each submitted value, and when it returns a prompt, that prompt is the response. A step that asks for an address and then sends the owner to the identity provider of that address works this way.
+A step usually has one prompt and one answer. A component that declares `followPrompt` can ask again: the library calls it first with each submitted value, and when it returns a follow-up, the prompt of the follow-up is the response. A step that asks for an address and then sends the owner to the identity provider of that address works this way.
 
 ```ts
-async followPrompt(value: unknown, context: AuthDanceComponentContext): Promise<AuthDancePromptInput | undefined> {
-	if (typeof value !== "string") return undefined; // the second round: let verifyPrompt judge the value
+async followPrompt(value: unknown, context: AuthDanceComponentContext): Promise<AuthDanceFollowUp | undefined> {
+	if (context.followUp !== undefined) return undefined; // the second round: let verifyPrompt judge the value
 	const provider = await providerOf(value);
-	await context.storage.setKv(`sso/${context.stateId}/${context.name}`, provider.id, 300);
-	return { kind: "input", name: context.name, type: "oauth2", sendable: false, options: { authorizationUrl: provider.url } };
+	return {
+		prompt: { kind: "input", name: context.name, type: "oauth2", sendable: false, options: { authorizationUrl: provider.url } },
+		followUp: { provider: provider.id }, // given back as context.followUp in the next round
+	};
+}
+
+async verifyPrompt(value: unknown, context: AuthDanceComponentContext) {
+	const { provider } = context.followUp as { provider: string };
+	// ...
 }
 ```
 
-- The state does not change between the rounds. The library keeps nothing of the first value, so keep what the second round needs in the key-value store, under `context.stateId`.
+- The choreography does not move between the rounds. The library writes `followUp` of the answer to the encrypted state, and gives it back as `context.followUp` to the next round of the same step, and to `verifyPrompt` and `getIdentityComponent` when they judge the last value. The client cannot read or change it. Keep it small: a JSON value that travels with each request.
+- The next state that does not come from `followPrompt` drops the data: a step that ends, a validation, or another step of a choice.
+- The client can send a state again. A refused value leaves the state of the client as it was, so the owner can answer the same round again. Do not count on the data to be seen one time only.
 - In a sign-in and in a recovery dance the context holds no identity, as for `getPrompt`. Do not let the second prompt tell if an account exists.
 - The library gives the prompt the name of the step. At a choice, the next answer selects the same step by that name.
 - Each round is one hit against the `verify` bucket. The answer to a validation never goes through `followPrompt`.

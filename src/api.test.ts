@@ -4,6 +4,7 @@ import { decode as decodeBase64Url } from "jose/base64url";
 import { decodeProtectedHeader } from "jose/decode/protected_header";
 import { createLocalJWKSet } from "jose/jwks/local";
 import { decodeJwt } from "jose/jwt/decode";
+import { jwtDecrypt } from "jose/jwt/decrypt";
 import { SignJWT } from "jose/jwt/sign";
 import { jwtVerify } from "jose/jwt/verify";
 import { afterEach, beforeEach, describe, it, vi } from "vitest";
@@ -3172,15 +3173,25 @@ describe("Api", () => {
 				if (typeof value !== "string") {
 					return undefined;
 				}
-				await context.storage.setKv(`sso/${context.stateId}/${context.name}`, value, 300);
-				return { kind: "input", name: "anything", type: "oauth2", sendable: false, options: { address: value } };
+				return {
+					prompt: { kind: "input", name: "anything", type: "oauth2", sendable: false, options: { address: value } },
+					followUp: { address: value },
+				};
 			},
+			// The second round needs the address of the first one, which the state carries.
 			verifyPrompt: async (value, context) =>
-				(await context.storage.getIdentityByIdentification(context.name, (value as { account: string }).account))?.id ?? false,
+				typeof (context.followUp as { address?: unknown } | undefined)?.address === "string" &&
+				((await context.storage.getIdentityByIdentification(context.name, (value as { account: string }).account))?.id ?? false),
 			getIdentityComponent: async (component, value, confirmed) => [
 				{ kind: "identification", component, identification: (value as { account: string }).account, confirmed },
 			],
 		};
+
+		// The round in progress that a state carries. Only the server can read it: the state is encrypted.
+		async function followUpOf(state: string): Promise<unknown> {
+			const { payload } = await jwtDecrypt(state, decodeBase64Url(apiOptions.secret));
+			return (payload.state as { followUp?: unknown }).followUp;
+		}
 
 		function build(overrides: Partial<AuthDanceApiOptions> = {}): AuthDanceApi {
 			return new AuthDanceApi({
@@ -3228,12 +3239,57 @@ describe("Api", () => {
 			const result4 = await api.submitPrompt({ name: "sso", value: { account: "account-1" }, state: result3.state });
 			ok("tokens" in result4);
 			deepEqual(
-				followed.map((context) => ({ flow: context.flow, name: context.name, identity: context.identity })),
+				followed.map((context) => ({ flow: context.flow, name: context.name, identity: context.identity, followUp: context.followUp })),
 				[
-					{ flow: "sign-in", name: "sso", identity: undefined },
-					{ flow: "sign-in", name: "sso", identity: undefined },
+					{ flow: "sign-in", name: "sso", identity: undefined, followUp: undefined },
+					{ flow: "sign-in", name: "sso", identity: undefined, followUp: { address: "john.doe@example.com" } },
 				],
 			);
+		});
+
+		it("should keep what a round kept in the state, for the next round of the same step only", async () => {
+			const api = build();
+			await seedIdentity({}, () => sso.getIdentityComponent("sso", { account: "account-1" }, true, {} as AuthDanceComponentContext));
+			const result1 = await api.signIn();
+			// Without the first round, the state carries no address, and the second-round value is refused.
+			await rejects(
+				api.submitPrompt({ name: "sso", value: { account: "account-1" }, state: result1.state }),
+				(error) => error instanceof AuthDanceError && error.code === "INVALID_PROMPT_VALUE",
+			);
+			const result2 = await api.submitPrompt({ name: "sso", value: "ada@acme.example", state: result1.state });
+			ok("state" in result2);
+			// A refused value leaves the state of the client as it was, so the client can answer the round again.
+			await rejects(
+				api.submitPrompt({ name: "sso", value: { account: "unknown" }, state: result2.state }),
+				(error) => error instanceof AuthDanceError && error.code === "INVALID_PROMPT_VALUE",
+			);
+			ok("tokens" in (await api.submitPrompt({ name: "sso", value: { account: "account-1" }, state: result2.state })));
+		});
+
+		it("should drop what a round kept from a state that does not come from a follow-up", async () => {
+			const api = build({ choreography: sequence("sso", "email") });
+			await seedIdentity({}, async () => [
+				...(await sso.getIdentityComponent("sso", { account: "account-1" }, true, {} as AuthDanceComponentContext)),
+				...(await email.getIdentityComponent("email", "john.doe@example.com", true)),
+			]);
+			const result1 = await api.signIn();
+			const result2 = await api.submitPrompt({ name: "sso", value: "ada@acme.example", state: result1.state });
+			ok("state" in result2);
+			deepEqual(await followUpOf(result2.state), { component: "sso", data: { address: "ada@acme.example" } });
+			const result3 = await api.submitPrompt({ name: "sso", value: { account: "account-1" }, state: result2.state });
+			ok("state" in result3);
+			deepEqual(await followUpOf(result3.state), undefined);
+		});
+
+		it("should drop what a round kept when the owner takes another step of a choice", async () => {
+			const api = build();
+			await johnDoe();
+			const result1 = await api.signIn();
+			const result2 = await api.submitPrompt({ name: "sso", value: "ada@acme.example", state: result1.state });
+			ok("state" in result2);
+			const result3 = await api.submitPrompt({ name: "email", value: "john.doe@example.com", state: result2.state });
+			ok("state" in result3);
+			deepEqual(await followUpOf(result3.state), undefined);
 		});
 
 		it("should answer a sign-up step at a choice with the next prompt of the same step", async () => {
@@ -3252,7 +3308,7 @@ describe("Api", () => {
 		});
 
 		it("should refuse a follow-up that is not one input prompt", async () => {
-			const broken = { ...sso, followPrompt: async () => ({ kind: "choice", components: [] }) as never };
+			const broken = { ...sso, followPrompt: async () => ({ prompt: { kind: "choice", components: [] } }) as never };
 			const api = build({ components: { ...apiOptions.components, sso: broken } });
 			const result1 = await api.signIn();
 			await rejects(

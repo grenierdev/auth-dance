@@ -1,6 +1,28 @@
 import * as v from "valibot";
 import { AuthDanceIdentityChannel, AuthDanceIdentityComponent } from "./identity.ts";
 
+/**
+ * The round in progress of a step of more than one round. `followPrompt` of a component writes it, and the library
+ * gives `data` back to the same step as `context.followUp`. The library drops it from the next state that does not come
+ * from `followPrompt`.
+ */
+export interface AuthDanceStateFollowUp {
+	/** The name of the step that wrote the data. The library gives the data to this step only. */
+	component: string;
+	/** What the step keeps for its next round. A JSON value. The client cannot read it or change it. */
+	data?: unknown;
+}
+
+/** Parses and validates the round in progress of a step. */
+export const AuthDanceStateFollowUp: v.GenericSchema<AuthDanceStateFollowUp> = v.pipe(
+	v.object({
+		component: v.string(),
+		data: v.optional(v.unknown()),
+	}),
+	v.title("AuthDanceStateFollowUp"),
+	v.description("The round in progress of a step of more than one round, and the data the step keeps for its next round."),
+);
+
 /** The in-progress dance of an owner who signs in to an identity that already exists. */
 export interface AuthDanceStateSignIn {
 	/** The id of this dance, a ksuid with an `st_` prefix. */
@@ -14,6 +36,8 @@ export interface AuthDanceStateSignIn {
 	 * A later step that resolves a different identity fails with `IDENTITY_MISMATCH`.
 	 */
 	identityId?: string;
+	/** The round in progress of a step of more than one round. */
+	followUp?: AuthDanceStateFollowUp;
 }
 
 /** Parses and validates a sign-in state. */
@@ -23,6 +47,7 @@ export const AuthDanceStateSignIn: v.GenericSchema<AuthDanceStateSignIn> = v.pip
 		kind: v.literal("sign-in"),
 		path: v.array(v.string()),
 		identityId: v.optional(v.string()),
+		followUp: v.optional(AuthDanceStateFollowUp),
 	}),
 	v.title("AuthDanceStateSignIn"),
 	v.description(
@@ -40,6 +65,8 @@ export interface AuthDanceStateSignUp {
 	identityId: string;
 	/** The identity components collected so far. A component that waits for a validation does not advance the choreography. */
 	components: AuthDanceIdentityComponent[];
+	/** The round in progress of a step of more than one round. */
+	followUp?: AuthDanceStateFollowUp;
 }
 
 /** Parses and validates a sign-up state. */
@@ -49,6 +76,7 @@ export const AuthDanceStateSignUp: v.GenericSchema<AuthDanceStateSignUp> = v.pip
 		kind: v.literal("sign-up"),
 		identityId: v.string(),
 		components: v.array(AuthDanceIdentityComponent),
+		followUp: v.optional(AuthDanceStateFollowUp),
 	}),
 	v.title("AuthDanceStateSignUp"),
 	v.description(
@@ -71,6 +99,8 @@ export interface AuthDanceStateEnroll {
 	component: string;
 	/** What the component produced, plus any channel it also yields. A second value fails with `COMPONENT_ALREADY_COLLECTED`. */
 	components: AuthDanceIdentityComponent[];
+	/** The round in progress of a step of more than one round. */
+	followUp?: AuthDanceStateFollowUp;
 }
 
 /** Parses and validates an enrollment state. */
@@ -81,6 +111,7 @@ export const AuthDanceStateEnroll: v.GenericSchema<AuthDanceStateEnroll> = v.pip
 		sessionId: v.string(),
 		component: v.string(),
 		components: v.array(AuthDanceIdentityComponent),
+		followUp: v.optional(AuthDanceStateFollowUp),
 	}),
 	v.title("AuthDanceStateEnroll"),
 	v.description(
@@ -134,6 +165,8 @@ export interface AuthDanceStateRotate {
 	verified: boolean;
 	/** The replacement the component produced, plus any channel it also yields. The library writes it to the identity by name. */
 	components: AuthDanceIdentityComponent[];
+	/** The round in progress of a step of more than one round. */
+	followUp?: AuthDanceStateFollowUp;
 }
 
 /** Parses and validates a rotation state. */
@@ -145,6 +178,7 @@ export const AuthDanceStateRotate: v.GenericSchema<AuthDanceStateRotate> = v.pip
 		component: v.string(),
 		verified: v.boolean(),
 		components: v.array(AuthDanceIdentityComponent),
+		followUp: v.optional(AuthDanceStateFollowUp),
 	}),
 	v.title("AuthDanceStateRotate"),
 	v.description(
@@ -180,6 +214,8 @@ export interface AuthDanceStateRecover {
 	verified: boolean;
 	/** The replacement the recovered component produced, plus any channel it also yields. The library writes it by name. */
 	components: AuthDanceIdentityComponent[];
+	/** The round in progress of a step of more than one round. */
+	followUp?: AuthDanceStateFollowUp;
 }
 
 /** Parses and validates a recovery state. */
@@ -193,6 +229,7 @@ export const AuthDanceStateRecover: v.GenericSchema<AuthDanceStateRecover> = v.p
 		proving: v.optional(v.string()),
 		verified: v.boolean(),
 		components: v.array(AuthDanceIdentityComponent),
+		followUp: v.optional(AuthDanceStateFollowUp),
 	}),
 	v.title("AuthDanceStateRecover"),
 	v.description(

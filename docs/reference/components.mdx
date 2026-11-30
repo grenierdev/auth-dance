@@ -172,6 +172,35 @@ A proof of work. The client finds a nonce for which the digest of `challenge + n
 
 The step proves nothing, so it can come before the first identification, for example `sequence("pow", "email", "password")`. The component keeps the challenge under `pow/<stateId>/<name>` and deletes it when it checks a nonce, also a wrong one.
 
+To put the proof of work in the step of another component, give that component as the last argument. See [A gate around a component](#a-gate-around-a-component).
+
+## A gate around a component
+
+The `pow` and `cloudflare-turnstile` components take an optional last argument: the component they wrap. Register the result under the name of the wrapped component, and keep the choreography as it is:
+
+```ts
+const email = new EmailAuthDanceComponent({ channel: "email", challenge: "otp" });
+
+new AuthDanceApi({
+	choreography: sequence("email", "password"),
+	components: {
+		email: new PowAuthDanceComponent({ difficulty: 18 }, email),
+		password,
+	},
+	// ...
+});
+```
+
+- The first prompt of the step is the gate: a `pow` or a `turnstile` prompt, with the name of the step. When the owner passes the gate, the step answers with the prompt of the wrapped component, under the same name. The library then judges the next answer with the wrapped component. The gate uses `followPrompt`, so the choreography does not move between the rounds.
+- The step has the kind, the flags (`verifiable`, `proves`, `skippable`) and the verification of the wrapped component. The choreography sees the wrapped component, and the records carry the name of the step.
+- The gate keeps its pass in the encrypted state, not in the key-value store. The proof of work still keeps its challenge under `pow/<stateId>/<name>`, so a nonce answers one challenge only.
+- A gate can wrap a gate: `new CloudflareTurnstileAuthDanceComponent(options, new PowAuthDanceComponent({}, email))` asks for the token, then for the proof of work, then for the address, in one step. Each gate keeps the data of the component it wraps under its own, so a wrapped component that has rounds of its own, through `followPrompt`, also works.
+- A wrong answer to the gate is refused with `INVALID_PROMPT_VALUE`, and so is a value for the wrapped component that comes before the gate.
+- A passed gate stays passed in the state that follows it. After a refused value, the client answers the wrapped component again with that state, as it does with the state that follows a gate in a dedicated step. The state expiry and the `verify` rate limit bound these tries.
+- The answer to a validation, the one-time code that proves the address for example, does not go through the gate.
+- The gate applies in each flow that asks for the value of the wrapped component: sign-up, sign-in, enroll, rotate and recover.
+- A client keeps the name of the step two times in its trail, one time for each round.
+
 ## `cloudflare-turnstile`
 
 ```ts
@@ -196,6 +225,8 @@ A Cloudflare Turnstile challenge. The prompt has the type `turnstile`, and its `
 | `timeout`   | `number`   | `10000`      | Milliseconds the server waits for the siteverify endpoint. |
 
 The step proves nothing, so it can come before the first identification, for example `sequence("turnstile", "email", "password")`. The component keeps no record in the key-value store: Cloudflare accepts a token one time only, for 300 seconds. After a refused token, the client resets the widget and submits a new token.
+
+To put the widget in the step of another component, give that component as the last argument. See [A gate around a component](#a-gate-around-a-component).
 
 When the siteverify endpoint does not answer, or answers with an HTTP error, the step raises an `Error` and not `InvalidPromptValueError`. The component context holds no address, so the component does not send `remoteip` to Cloudflare. The constructor throws `TypeError` for an empty key, a bad `action`, an empty `hostnames`, or a `timeout` that is not positive.
 

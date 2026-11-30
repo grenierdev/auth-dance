@@ -186,4 +186,111 @@ describe("PowAuthDanceComponent", () => {
 			);
 		});
 	});
+
+	describe("as a wrapper", () => {
+		const invalid = (error: unknown) => error instanceof AuthDanceError && error.code === "INVALID_PROMPT_VALUE";
+
+		function wrappedApi(store: AuthDanceStorage): AuthDanceApi {
+			return new AuthDanceApi({
+				channels: {},
+				choreography: sequence("username", "password"),
+				components: {
+					username: new PowAuthDanceComponent({ difficulty: 6 }, username),
+					password: new PasswordAuthDanceComponent(PEPPER, pbkdf2PasswordHasher(1)),
+				},
+				secret: SECRET,
+				keys: TEST_SIGNING_KEYS,
+				tokens: { issuer: TEST_ISSUER },
+				storage: store,
+			});
+		}
+
+		// Answers the proof of work of the first prompt, and returns the response with the prompt of the wrapped component.
+		async function passPow(auth: AuthDanceApi, response: AuthDanceResponse): Promise<AuthDanceResponse> {
+			ok("prompt" in response && response.prompt.kind === "input" && response.prompt.type === "pow");
+			const { challenge, difficulty } = promptOptions(response.prompt);
+			return auth.submitPrompt({ name: response.prompt.name, value: await work(challenge, difficulty), state: response.state });
+		}
+
+		it("should take the kind, the flags and the verification of the wrapped component", async () => {
+			const pow = new PowAuthDanceComponent({}, username);
+			deepEqual(pow.kind, "identification");
+			deepEqual(pow.verifiable, false);
+			deepEqual(pow.proves, undefined);
+			ok(!pow.verificationComponent);
+			ok(!pow.sendPrompt);
+			const verifiable: AuthDanceComponent = { ...username, verifiable: true, verificationComponent: async () => username };
+			const wrapped = new PowAuthDanceComponent({}, verifiable);
+			deepEqual(wrapped.verifiable, true);
+			deepEqual(await wrapped.verificationComponent?.(context()), username);
+		});
+
+		it("should ask for the proof of work, then for the value of the wrapped component, in the same step", async () => {
+			const store = storage();
+			const auth = wrappedApi(store);
+			const started = await auth.signUp();
+			ok("prompt" in started && started.prompt.kind === "input");
+			deepEqual([started.prompt.name, started.prompt.type], ["username", "pow"]);
+			const followed = await passPow(auth, started);
+			ok("prompt" in followed && followed.prompt.kind === "input");
+			deepEqual([followed.prompt.name, followed.prompt.type], ["username", "text"]);
+			const created = await dance(auth, followed, { username: "john", password: "correct horse" });
+			ok("tokens" in created);
+			const signedIn = await dance(auth, await auth.signIn(), { username: "john", password: "correct horse" });
+			ok("tokens" in signedIn);
+			deepEqual(signedIn.identity.id, created.identity.id);
+		});
+
+		it("should refuse the value of the wrapped component without the proof of work", async () => {
+			const auth = wrappedApi(storage());
+			await dance(auth, await auth.signUp(), { username: "john", password: "correct horse" });
+			for (const started of [await auth.signUp(), await auth.signIn()]) {
+				await rejects(() => auth.submitPrompt({ name: "username", value: "john", state: started.state }), invalid);
+			}
+		});
+
+		it("should refuse a wrong nonce without the prompt of the wrapped component", async () => {
+			const auth = wrappedApi(storage());
+			const started = await auth.signIn();
+			await rejects(() => auth.submitPrompt({ name: "username", value: -1, state: started.state }), invalid);
+		});
+
+		it("should let the client answer the wrapped component again after a refused value", async () => {
+			const auth = wrappedApi(storage());
+			await dance(auth, await auth.signUp(), { username: "john", password: "correct horse" });
+			const followed = await passPow(auth, await auth.signIn());
+			ok("state" in followed);
+			await rejects(() => auth.submitPrompt({ name: "username", value: "nobody", state: followed.state }), invalid);
+			const next = await auth.submitPrompt({ name: "username", value: "john", state: followed.state });
+			ok("prompt" in next && next.prompt.kind === "input" && next.prompt.name === "password");
+		});
+
+		it("should keep the pass in the state, and give the wrapped component its own data", async () => {
+			const seen: unknown[] = [];
+			const twoRounds: AuthDanceComponent = {
+				...username,
+				followPrompt: async (value, ctx) => {
+					seen.push(ctx.followUp);
+					return ctx.followUp === undefined ? { prompt: await username.getPrompt(ctx), followUp: { first: value } } : undefined;
+				},
+				verifyPrompt: async (value, ctx) => {
+					seen.push(ctx.followUp);
+					return username.verifyPrompt(value, ctx);
+				},
+			};
+			const pow = new PowAuthDanceComponent({ difficulty: 6 }, twoRounds);
+			const ctx = { ...context(), name: "username" };
+			const { challenge, difficulty } = promptOptions(await pow.getPrompt(ctx));
+			const afterGate = await pow.followPrompt(await work(challenge, difficulty), ctx);
+			deepEqual(afterGate?.followUp, { passed: true });
+			const afterFirst = await pow.followPrompt("round one", { ...ctx, followUp: afterGate?.followUp });
+			deepEqual(afterFirst?.followUp, { passed: true, inner: { first: "round one" } });
+			deepEqual(await pow.followPrompt("john", { ...ctx, followUp: afterFirst?.followUp }), undefined);
+			await pow.verifyPrompt("john", { ...ctx, followUp: afterFirst?.followUp });
+			deepEqual(seen, [undefined, { first: "round one" }, { first: "round one" }]);
+			// No pass in the state: the gate refuses the value before the wrapped component sees it.
+			deepEqual(await pow.verifyPrompt("john", ctx), false);
+			deepEqual(seen.length, 3);
+		});
+	});
 });
