@@ -3,7 +3,6 @@ import { ArrowRightIcon, ArrowUpRightIcon, PlusIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { allSnippets } from "content-collections";
 import { Composer } from "@/components/composer";
-import { DanceConsole } from "@/components/console";
 import { CopyButton, InstallCommand } from "@/components/copy-button";
 import { FigureDeclare, FigureDerive, FigureRecover } from "@/components/figures";
 import { Window, WindowBar } from "@/components/window";
@@ -55,7 +54,7 @@ const TUTORIAL = [
 function Home() {
 	return (
 		<main className="overflow-x-clip">
-			{/* First viewport: the claim, the action, and the product already working below it. */}
+			{/* First viewport: the claim and the action; the statement follows directly. */}
 			<section className="frame px-4 pt-20 sm:px-6 lg:pt-28">
 				<h1 className="display max-w-[16ch] text-[2.75rem] sm:text-6xl lg:text-[4.5rem]">
 					Declare the dance once. <span className="text-muted">Every flow follows.</span>
@@ -73,13 +72,6 @@ function Home() {
 						</Link>
 					</div>
 				</div>
-			</section>
-
-			<section className="frame mt-14 px-4 sm:px-6 lg:mt-20">
-				<DanceConsole />
-				<p className="mt-3 text-xs text-faint">
-					Simulated in your browser from the library's own <code className="font-mono">walk()</code>. Values are examples.
-				</p>
 			</section>
 
 			{/* The statement, then the idea in three drawings. */}
