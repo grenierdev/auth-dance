@@ -15,9 +15,18 @@ export const Route = createFileRoute("/docs/$")({
 		if (!loaderData) return {};
 		const doc = loaderData.kind === "doc" ? findDoc(loaderData.slug) : undefined;
 		const section = sectionOf(loaderData.slug);
-		const title = doc?.title ?? section?.title ?? "Docs";
+		const title = `${doc?.title ?? section?.title ?? "Docs"} — Auth Dance`;
+		const description = doc?.description ?? section?.blurb ?? "";
 		return {
-			meta: [{ title: `${title} — Auth Dance` }, { name: "description", content: doc?.description ?? section?.blurb ?? "" }],
+			// The Open Graph fields that differ from the root's: a shared link names the page, not the site.
+			meta: [
+				{ title },
+				{ name: "description", content: description },
+				{ property: "og:title", content: title },
+				{ property: "og:description", content: description },
+				{ property: "og:url", content: `https://auth.dance/docs/${loaderData.slug}` },
+				{ property: "og:type", content: "article" },
+			],
 		};
 	},
 	component: DocRoute,

@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+	<title>Auth Dance — Declare the dance once. Every flow follows.</title>
+	<!--
+		The Open Graph card. Source of public/og.png: run `npm run og:image` after a change.
+		Text is set in Geist and Geist Mono; the script loads both from node_modules, so the PNG never depends on
+		installed fonts. The mark is the drawing in src/components/logo.tsx. On the right, the choreography
+		choice(sequence("email", "password"), "passkey") as a floor plan: an entrance, two lanes, the tokens; the first lane
+		is being danced.
+	-->
+	<defs>
+		<radialGradient id="wash" cx="900" cy="315" r="520" gradientUnits="userSpaceOnUse">
+			<stop offset="0" stop-color="#6B59EA" stop-opacity="0.16" />
+			<stop offset="1" stop-color="#6B59EA" stop-opacity="0" />
+		</radialGradient>
+		<!-- Film grain, very faint. -->
+		<filter id="grain" x="0" y="0" width="100%" height="100%">
+			<feTurbulence type="fractalNoise" baseFrequency="0.85" numOctaves="2" seed="7" stitchTiles="stitch" />
+			<feColorMatrix values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 0.04 0" />
+		</filter>
+	</defs>
+	<rect width="1200" height="630" fill="#08090a" />
+	<rect width="1200" height="630" fill="url(#wash)" />
+	<rect width="1200" height="630" filter="url(#grain)" />
+
+	<!-- The lockup. -->
+	<g transform="translate(80 72) scale(0.875)">
+		<path d="M5.5 43C8.5 24 20.5 5 33.5 7C44.5 9 45.5 21 38.5 28.5C39.5 23 37 18.5 31.5 18C22.5 17 13.5 28 5.5 43Z" fill="#f7f8f8" />
+		<circle cx="34.8" cy="33.3" r="4.8" fill="#6B59EA" />
+	</g>
+	<text x="130" y="108" font-family="Geist Variable" font-size="30" font-weight="560" letter-spacing="-0.4" fill="#f7f8f8">Auth Dance</text>
+
+	<!-- The claim in ink, its consequence in grey. -->
+	<text font-family="Geist Variable" font-size="66" font-weight="560" letter-spacing="-2.3">
+		<tspan x="77" y="268" fill="#f7f8f8">Declare the</tspan>
+		<tspan x="77" y="336" fill="#f7f8f8">dance once.</tspan>
+		<tspan x="77" y="404" fill="#8a8f98">Every flow follows.</tspan>
+	</text>
+	<text x="80" y="570" font-family="Geist Mono Variable" font-size="19" fill="#82878f">auth.dance</text>
+
+	<!-- The floor. -->
+	<g fill="none" stroke-width="1.5">
+		<path d="M700 320 C740 320 740 250 780 250" stroke="#6B59EA" />
+		<path d="M700 320 C740 320 740 390 780 390" stroke="#ffffff" stroke-opacity="0.15" />
+		<line x1="880" y1="250" x2="908" y2="250" stroke="#6B59EA" />
+		<line x1="900" y1="390" x2="1030" y2="390" stroke="#ffffff" stroke-opacity="0.15" />
+		<path d="M1046 250 C1068 250 1068 320 1080 320" stroke="#ffffff" stroke-opacity="0.15" />
+		<path d="M1030 390 C1064 390 1064 320 1080 320" stroke="#ffffff" stroke-opacity="0.15" />
+	</g>
+	<circle cx="700" cy="320" r="7" fill="#6B59EA" />
+	<g font-family="Geist Mono Variable" font-size="19">
+		<rect x="780" y="228" width="100" height="44" rx="9" fill="#1a1b1e" stroke="#ffffff" stroke-opacity="0.15" />
+		<text x="830" y="256" text-anchor="middle" fill="#f7f8f8">email</text>
+		<rect x="908" y="224" width="138" height="44" rx="9" fill="#6B59EA" />
+		<text x="977" y="252" text-anchor="middle" fill="#ffffff">password</text>
+		<rect x="780" y="368" width="120" height="44" rx="9" fill="#0f1011" stroke="#ffffff" stroke-opacity="0.15" />
+		<text x="840" y="396" text-anchor="middle" fill="#f7f8f8">passkey</text>
+	</g>
+	<circle cx="1080" cy="320" r="7" fill="#ffffff" fill-opacity="0.2" />
+	<text x="1096" y="326" font-family="Geist Mono Variable" font-size="17" fill="#82878f">tokens</text>
+	<text x="700" y="470" font-family="Geist Mono Variable" font-size="16" fill="#82878f">choice(sequence("email", "password"), "passkey")</text>
+</svg>

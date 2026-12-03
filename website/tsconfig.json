@@ -17,5 +17,5 @@
 			"content-collections": ["./.content-collections/generated"]
 		}
 	},
-	"include": ["src", "vite.config.ts", "content-collections.ts"]
+	"include": ["src", "scripts", "vite.config.ts", "content-collections.ts"]
 }

@@ -11,9 +11,36 @@ import { client, emailOf } from "@/lib/auth";
 import { useBackend } from "@/lib/backend";
 import appCss from "@/styles/app.css?url";
 
+const title = "Auth Dance Demo";
+const description =
+	"Sign up, sign in, recover and manage an account with Auth Dance, then sign in a third-party app and a TV through its OAuth 2.0 server. The backend runs in your browser.";
+
+/** The website's card: crawlers need an absolute URL, and the demo has no card of its own. */
+const OG_IMAGE = "https://auth.dance/og.png";
+const OG_IMAGE_ALT = "Auth Dance: declare the dance once. Every flow follows.";
+
 export const Route = createRootRoute({
 	head: () => ({
-		meta: [{ charSet: "utf-8" }, { name: "viewport", content: "width=device-width, initial-scale=1" }, { title: "Auth Dance Demo" }],
+		meta: [
+			{ charSet: "utf-8" },
+			{ name: "viewport", content: "width=device-width, initial-scale=1" },
+			{ title },
+			{ name: "description", content: description },
+			{ property: "og:title", content: title },
+			{ property: "og:site_name", content: "Auth Dance" },
+			{ property: "og:description", content: description },
+			{ property: "og:url", content: "https://demo.auth.dance/" },
+			{ property: "og:type", content: "website" },
+			{ property: "og:locale", content: "en_US" },
+			{ property: "og:image", content: OG_IMAGE },
+			{ property: "og:image:type", content: "image/png" },
+			{ property: "og:image:width", content: "1200" },
+			{ property: "og:image:height", content: "630" },
+			{ property: "og:image:alt", content: OG_IMAGE_ALT },
+			{ name: "twitter:card", content: "summary_large_image" },
+			{ name: "twitter:image", content: OG_IMAGE },
+			{ name: "twitter:image:alt", content: OG_IMAGE_ALT },
+		],
 		links: [
 			{ rel: "stylesheet", href: appCss },
 			{ rel: "icon", href: "/favicon.svg", type: "image/svg+xml" },

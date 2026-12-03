@@ -6,16 +6,36 @@ import { SiteHeader } from "@/components/site-header";
 import { themeScript } from "@/components/theme-toggle";
 import appCss from "@/styles/app.css?url";
 
+const title = "Auth Dance — one choreography, every authentication flow";
+const description = "Auth Dance is an authentication library for TypeScript. Declare the steps once; sign-in, sign-up, enrollment and recovery follow.";
+
+/** Crawlers need an absolute URL. The demo at demo.auth.dance links the same card. */
+const OG_IMAGE = "https://auth.dance/og.png";
+const OG_IMAGE_ALT = "Auth Dance: declare the dance once. Every flow follows.";
+
 export const Route = createRootRoute({
 	head: () => ({
 		meta: [
 			{ charSet: "utf-8" },
 			{ name: "viewport", content: "width=device-width, initial-scale=1" },
-			{ title: "Auth Dance — one choreography, every authentication flow" },
-			{
-				name: "description",
-				content: "Auth Dance is an authentication library for TypeScript. Declare the steps once; sign-in, sign-up, enrollment and recovery follow.",
-			},
+			{ title },
+			{ name: "description", content: description },
+			{ property: "og:title", content: title },
+			{ property: "og:site_name", content: "Auth Dance" },
+			{ property: "og:description", content: description },
+			{ property: "og:url", content: "https://auth.dance/" },
+			{ property: "og:type", content: "website" },
+			{ property: "og:locale", content: "en_US" },
+			// The card, rendered from website/og-image.svg with `npm run og:image`. Every page shares it; doc pages override
+			// og:title, og:description and og:url, which X reads too, so twitter:title and twitter:description are left out.
+			{ property: "og:image", content: OG_IMAGE },
+			{ property: "og:image:type", content: "image/png" },
+			{ property: "og:image:width", content: "1200" },
+			{ property: "og:image:height", content: "630" },
+			{ property: "og:image:alt", content: OG_IMAGE_ALT },
+			{ name: "twitter:card", content: "summary_large_image" },
+			{ name: "twitter:image", content: OG_IMAGE },
+			{ name: "twitter:image:alt", content: OG_IMAGE_ALT },
 		],
 		links: [
 			{ rel: "stylesheet", href: appCss },

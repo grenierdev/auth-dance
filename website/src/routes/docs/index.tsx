@@ -3,7 +3,15 @@ import { DocPage } from "@/components/doc-page";
 import { overview, pagesOf, SECTIONS } from "@/lib/docs";
 
 export const Route = createFileRoute("/docs/")({
-	head: () => ({ meta: [{ title: "Documentation — Auth Dance" }, { name: "description", content: overview?.description ?? "" }] }),
+	head: () => ({
+		meta: [
+			{ title: "Documentation — Auth Dance" },
+			{ name: "description", content: overview?.description ?? "" },
+			{ property: "og:title", content: "Documentation — Auth Dance" },
+			{ property: "og:description", content: overview?.description ?? "" },
+			{ property: "og:url", content: "https://auth.dance/docs" },
+		],
+	}),
 	component: DocsIndex,
 });
 
