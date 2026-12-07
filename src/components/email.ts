@@ -14,9 +14,10 @@ export interface EmailAuthDanceComponentOptions extends OtpAuthDanceComponentOpt
 	 * `AuthDanceApiOptions.components`.
 	 *
 	 * For a sign-in by address and code, put the step of this name right after the address:
-	 * `sequence("email", "otp")` with `challenge: "otp"`. A sign-up then proves the address, and asks for a second
-	 * code for the `otp` step. A code step under a name of its own fails in a sign-up, because the sign-up then
-	 * collects the code as a value.
+	 * `sequence("email", "otp")` with `challenge: "otp"`. A sign-up then sends one code: the code that proves the
+	 * address also confirms the challenge, and the sign-up skips the `otp` step. A sign-in still asks for the `otp`
+	 * step. A code step under a name of its own fails in a sign-up, because the sign-up then collects the code as a
+	 * value.
 	 */
 	challenge: string;
 	/**

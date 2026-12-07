@@ -1262,10 +1262,25 @@ export class AuthDanceApi {
 		await this.#options.storage.setIdentity(identity);
 	}
 
+	// The steps a sign-up has passed, in the order of the choreography. A step passes when the temporary identity holds
+	// a confirmed record for it, so a step that an earlier step already proved is skipped: the code that proves an
+	// address proves the one-time code challenge the address brings along. A step with an unconfirmed record stays
+	// next, and the flow resumes its verification.
 	#signUpPath(state: AuthDanceStateSignUp): string[] {
-		return state.components
-			.filter((c): c is AuthDanceIdentityIdentification | AuthDanceIdentityChallenge => c.confirmed && c.kind !== "channel")
-			.map((c) => c.component);
+		const confirmed = new Set(state.components.filter((c) => c.kind !== "channel" && c.confirmed).map((c) => c.component));
+		const path: string[] = [];
+		for (;;) {
+			const nextMove = peek(this.#options.choreography, path);
+			if (nextMove === null) {
+				return path;
+			}
+			const offered = nextMove.kind === "component" ? [nextMove] : nextMove.components;
+			const passed = offered.find((c) => confirmed.has(c.component));
+			if (!passed) {
+				return path;
+			}
+			path.push(passed.component);
+		}
 	}
 
 	#signInContext(state: AuthDanceStateSignIn, component: string, identity: AuthDanceIdentity | undefined): AuthDanceComponentContext {
@@ -1466,9 +1481,9 @@ export class AuthDanceApi {
 	}
 
 	// A record linked to other components shares their proof: the code that proves an address proves the one-time
-	// code challenge the address brings along. The library confirms only the record a flow names, so the write of the
-	// identity confirms each linked record once every component it names holds a confirmed record. The sign-up walk
-	// reads the unconfirmed flag while the dance runs, so this waits for the write.
+	// code challenge the address brings along. The library confirms only the record a flow names, so this confirms
+	// each linked record once every component it names holds a confirmed record. A sign-up runs it after each step it
+	// confirms, so the walk skips the step of a linked record. The write of the identity runs it for every flow.
 	#confirmLinked(components: AuthDanceIdentityComponent[]): void {
 		const confirmed = new Set(components.filter((c) => c.kind !== "channel" && c.confirmed).map((c) => c.component));
 		for (const c of components) {
@@ -2327,11 +2342,12 @@ export class AuthDanceApi {
 				};
 			}
 			identityComponent.confirmed = true;
+			this.#confirmLinked(state.components);
 			advanceOptions = {
 				...advanceOptions,
 				identity: ctx.identity!,
 				flow: "sign-up",
-				path: [...path, choreographyComponent.component],
+				path: this.#signUpPath(state),
 				persist: true,
 			};
 		} else if (state.kind === "enroll") {
@@ -2641,7 +2657,7 @@ export class AuthDanceApi {
 	): Promise<AuthDanceResponse> {
 		let advanceOptions = this.#advanceBag(state, expireAt, options);
 		if (state.kind === "sign-up") {
-			const { path, choreographyComponent, identityComponent, ctx, verificationAuthDanceComponent } = await this.#resolveVerification(
+			const { choreographyComponent, identityComponent, ctx, verificationAuthDanceComponent } = await this.#resolveVerification(
 				state,
 				options.name,
 			);
@@ -2650,11 +2666,12 @@ export class AuthDanceApi {
 				throw new InvalidValidationValueError(choreographyComponent.component);
 			}
 			identityComponent.confirmed = true;
+			this.#confirmLinked(state.components);
 			advanceOptions = {
 				...advanceOptions,
 				identity: ctx.identity!,
 				flow: "sign-up",
-				path: [...path, choreographyComponent.component],
+				path: this.#signUpPath(state),
 				persist: true,
 			};
 		} else if (state.kind === "enroll") {

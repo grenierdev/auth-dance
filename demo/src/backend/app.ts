@@ -62,7 +62,7 @@ export async function createDemoBackend(origin: string): Promise<{ fetch: (reque
 			secret: await remember(db, "secret", randomSecret),
 			keys: [await remember(db, "key", () => generateSigningKey())],
 			durations: { elevated: 10 * 60 },
-			// A sign-up mails two codes and answers four prompts, and a visitor tries every flow on one account in a few
+			// A sign-up mails one code and answers three prompts, and a visitor tries every flow on one account in a few
 			// minutes. The defaults suit production; the demo allows more.
 			limits: {
 				identity: {

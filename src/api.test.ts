@@ -33,7 +33,7 @@ import { AuthDanceKeys, generateSigningKey } from "./keys.ts";
 import { generateKey, totp as totpCode } from "./otp.ts";
 import type { AuthDanceKvProvider } from "./provider.ts";
 import { MemoryAuthDanceChannel, MemoryIdentityProvider, MemoryKvProvider, MemoryRateLimiterProvider } from "./providers/memory.ts";
-import type { AuthDanceResponseState, AuthDanceResponseTokens } from "./response.ts";
+import type { AuthDanceResponse, AuthDanceResponseState, AuthDanceResponseTokens } from "./response.ts";
 import { AuthDanceStorage } from "./storage.ts";
 
 // One PBKDF2 pass, to keep the suites fast.
@@ -1947,14 +1947,59 @@ describe("Api", () => {
 				value: channelEmail.messages[0].content["text/x-code"],
 				state: result2.state,
 			});
-			ok("state" in result3);
-			ok(result3.prompt.kind === "input" && result3.prompt.name === "otp");
-			// A second code, for the step that proves control in a sign-in.
-			await api.sendPrompt({ name: "otp", locale: "en", state: result3.state });
-			deepEqual(channelEmail.messages.length, 2);
-			const result4 = await api.submitPrompt({ name: "otp", value: channelEmail.messages[1].content["text/x-code"], state: result3.state });
-			ok("tokens" in result4);
-			const identity = await storage.getIdentity(result4.identity.id);
+			// The code that proved the address also proves the challenge the address brought along, so the sign-up skips
+			// the `otp` step and sends no second code.
+			ok("tokens" in result3);
+			deepEqual(channelEmail.messages.length, 1);
+			const identity = await storage.getIdentity(result3.identity.id);
+			ok(identity?.components.find((c) => c.kind === "identification" && c.component === "email" && c.confirmed));
+			ok(identity?.components.find((c) => c.kind === "challenge" && c.component === "otp" && c.confirmed));
+			// A sign-in still asks for the `otp` step: there, the address alone proves nothing.
+			const signIn1 = await api.signIn();
+			const signIn2 = await api.submitPrompt({ name: "email", value: "john.doe@example.com", state: signIn1.state });
+			ok("state" in signIn2);
+			ok(signIn2.prompt.kind === "input" && signIn2.prompt.name === "otp");
+			await api.sendPrompt({ name: "otp", locale: "en", state: signIn2.state });
+			const signIn3 = await api.submitPrompt({ name: "otp", value: channelEmail.messages[1].content["text/x-code"], state: signIn2.state });
+			ok("tokens" in signIn3);
+			deepEqual(signIn3.identity.id, identity?.id);
+		});
+
+		// Answers each prompt of a sign-up and records it, until the tokens come back.
+		async function signUpPrompts(api: AuthDanceApi): Promise<{ result: AuthDanceResponse; prompts: string[] }> {
+			const prompts: string[] = [];
+			let result: AuthDanceResponse = await api.signUp();
+			for (let round = 0; "state" in result && round < 6; round++) {
+				const prompt = result.prompt;
+				ok(prompt.kind === "input");
+				prompts.push(`${prompt.name}:${prompt.type}`);
+				if (prompt.type === "email") {
+					result = await api.submitPrompt({ name: prompt.name, value: "john.doe@example.com", state: result.state });
+				} else if (prompt.type === "password") {
+					result = await api.submitPrompt({ name: prompt.name, value: "foo", state: result.state });
+				} else {
+					await api.sendPrompt({ name: prompt.name, locale: "en", state: result.state });
+					const code = channelEmail.messages.at(-1)?.content["text/x-code"];
+					result = await api.submitPrompt({ name: prompt.name, value: code, state: result.state });
+				}
+			}
+			return { result, prompts };
+		}
+
+		it.each([
+			{ name: "right after the address", choreography: sequence("email", "otp"), prompts: ["email:email", "email:otp"] },
+			{
+				name: "after another step",
+				choreography: sequence("email", "password", "otp"),
+				prompts: ["email:email", "email:otp", "password:password"],
+			},
+		])("should skip in a sign-up the step the address already proved, $name", async ({ choreography, prompts: expected }) => {
+			const api = new AuthDanceApi({ ...apiOptions, choreography });
+			const { result, prompts } = await signUpPrompts(api);
+			ok("tokens" in result, `the sign-up did not end; prompts: ${prompts.join(" -> ")}`);
+			deepEqual(prompts, expected);
+			deepEqual(channelEmail.messages.length, 1);
+			const identity = await storage.getIdentity(result.identity.id);
 			ok(identity?.components.find((c) => c.kind === "challenge" && c.component === "otp" && c.confirmed));
 		});
 	});
