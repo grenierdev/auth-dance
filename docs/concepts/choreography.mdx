@@ -100,7 +100,9 @@ See [The prompt loop](/docs/concepts/prompt-loop) for how a client answers them.
 
 A component can set `skippable: true` and declare `skipPrompt`. When `skipPrompt` answers `true` for the identity, a sign-in or a recovery goes past the step without a prompt, and the step counts as done on the path. The policy component uses this: an owner who already accepted every required document does not see the step again.
 
-The library skips a step only when the next step is one component, never a choice. It skips only after a step of the path proved control, so the prompts tell nothing about the identity to a person who only knows an email address. A sign-up never skips.
+The library skips a step only when the next step is one component, never a choice. It skips only after a step of the path proved control, so the prompts tell nothing about the identity to a person who only knows an email address. A sign-up does not use `skipPrompt`.
+
+A sign-up skips a step that an earlier step of the same sign-up already proved. With `sequence("email", "otp")` and `challenge: "otp"`, the code that proves the email address also confirms the `otp` challenge, so the sign-up sends one code and does not ask for the `otp` step. A sign-in still asks for it.
 
 ## Smaller trees
 

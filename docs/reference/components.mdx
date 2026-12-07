@@ -41,7 +41,7 @@ In a sign-in, the email address names an identity and proves nothing. Follow it 
 | `preserveLocalCase` | `boolean` | `false` | Keeps the case of the local part. Without it, `Ada@Example.com` and `ada@example.com` name one identity. |
 | `digits`, `ttl`, `subject`, `html`, `text` | | | The options of the one-time code. See `otp` below. |
 
-For a sign-in by email address and code, put the step named by `challenge` right after the email address: `sequence("email", "otp")` with `challenge: "otp"`. A code step under a name of its own fails in a sign-up, because the sign-up then collects the code as a value.
+For a sign-in by email address and code, put the step named by `challenge` right after the email address: `sequence("email", "otp")` with `challenge: "otp"`. A sign-up then sends one code: the code that proves the email address also confirms the challenge, and the sign-up skips the `otp` step. A sign-in still asks for the `otp` step. A code step under a name of its own fails in a sign-up, because the sign-up then collects the code as a value.
 
 The component stores and looks up each email address in the form `normalizeEmailAddress(value, options?)` gives: trimmed, in NFC, and in lower case, the local part included unless `preserveLocalCase` is set. It returns `null` for a value that is not one email address.
 

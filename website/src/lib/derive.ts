@@ -10,6 +10,8 @@ export interface StepKind {
 	proves: boolean;
 	/** An identification that can prove control through its own verification, as an address does with a code. */
 	verifiable?: boolean;
+	/** The step the code of a verifiable identification also confirms, as the `challenge` option of the email component. */
+	challenge?: string;
 	/** The step holds a credential the owner can lose, so a recovery row is worth showing. */
 	credential?: boolean;
 }
@@ -22,7 +24,7 @@ export interface Preset {
 	kinds: Record<string, StepKind>;
 }
 
-const email: StepKind = { identification: true, proves: false, verifiable: true };
+const email: StepKind = { identification: true, proves: false, verifiable: true, challenge: "otp" };
 const password: StepKind = { identification: false, proves: true, credential: true };
 const passkey: StepKind = { identification: true, proves: true, credential: true };
 const totp: StepKind = { identification: false, proves: true, credential: true };
@@ -90,18 +92,41 @@ function recovery(all: string[][], name: string, kinds: Record<string, StepKind>
 	return out;
 }
 
+/**
+ * The rule of `AuthDanceApi` for a sign-up: an address is proved by its own one-time code, and that code also confirms
+ * the challenge the address brings along, so the sign-up skips the step of that challenge.
+ */
+function signUp(all: string[][], kinds: Record<string, StepKind>): string[][] {
+	const out: string[][] = [];
+	for (const p of all) {
+		const proved = new Set<string>();
+		for (const s of p) {
+			const challenge = kinds[s]?.verifiable ? kinds[s].challenge : undefined;
+			if (challenge) proved.add(challenge);
+		}
+		const rest = p.filter((s) => !proved.has(s));
+		if (!out.some((o) => o.join() === rest.join())) out.push(rest);
+	}
+	return out;
+}
+
+/** An address proves nothing on a sign-in. In a sign-up and inside a recovery, it proves control with its own one-time code. */
+function codeLabels(kinds: Record<string, StepKind>): Record<string, string> {
+	const labels: Record<string, string> = {};
+	for (const [step, k] of Object.entries(kinds)) if (k.identification && !k.proves && k.verifiable) labels[step] = `${step} + code`;
+	return labels;
+}
+
 export function deriveFlows(preset: Preset): Flow[] {
 	const all = paths(preset.choreography);
+	const labels = codeLabels(preset.kinds);
 	const flows: Flow[] = [
 		{ id: "sign-in", label: "Sign-in", note: "one complete path", paths: all, outcome: "tokens" },
-		{ id: "sign-up", label: "Sign-up", note: "each step registers", paths: all, outcome: "tokens" },
+		{ id: "sign-up", label: "Sign-up", note: "each step registers", paths: signUp(all, preset.kinds), labels, outcome: "tokens" },
 	];
 	for (const [name, kind] of Object.entries(preset.kinds)) {
 		if (!kind.credential) continue;
 		const paths = recovery(all, name, preset.kinds);
-		// An address proves nothing on a sign-in, but inside a recovery it proves control with its own one-time code.
-		const labels: Record<string, string> = {};
-		for (const [step, k] of Object.entries(preset.kinds)) if (k.identification && !k.proves && k.verifiable) labels[step] = `${step} + code`;
 		flows.push({ id: `recover-${name}`, label: `Recover ${name}`, note: "a sign-in without it", paths, labels, outcome: `new ${name}` });
 	}
 	return flows;
