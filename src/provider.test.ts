@@ -3,7 +3,8 @@ import { beforeEach, it } from "vitest";
 import { testOauth2Client } from "./fixtures.test.ts";
 import type { AuthDanceIdentity } from "./identity.ts";
 import type { AuthDanceOauth2ClientProvider } from "./oauth2/storage.ts";
-import type { AuthDanceIdentityProvider, AuthDanceKvProvider } from "./provider.ts";
+import type { AuthDanceIdentityProvider, AuthDanceKvProvider, AuthDanceStateProvider } from "./provider.ts";
+import type { AuthDanceStoredState } from "./state.ts";
 
 export function testIdentityProvider(factory: () => AuthDanceIdentityProvider | Promise<AuthDanceIdentityProvider>): void {
 	let provider: AuthDanceIdentityProvider;
@@ -132,6 +133,59 @@ export function testKvProvider(factory: () => AuthDanceKvProvider | Promise<Auth
 		deepEqual(await provider.list("page_", 0, 2), ["page_1", "page_2"]);
 		deepEqual(await provider.list("page_", 1, 1), ["page_2"]);
 		deepEqual(await provider.list("page_", 1), ["page_2", "page_3"]);
+	});
+}
+
+// A record of a sign-in dance that expires `seconds` from now.
+function storedState(path: string[], seconds = 600): AuthDanceStoredState {
+	return {
+		state: { id: "st_1", kind: "sign-in", path },
+		expireAt: new Date(Date.now() + seconds * 1000).toISOString(),
+	};
+}
+
+export function testStateProvider(factory: () => AuthDanceStateProvider | Promise<AuthDanceStateProvider>): void {
+	let provider: AuthDanceStateProvider;
+	beforeEach(async () => {
+		provider = await factory();
+	});
+
+	it("should create a record and get it by the returned id", async () => {
+		const record = storedState(["email"]);
+		const id = await provider.create(record);
+		deepEqual(await provider.get(id), record);
+	});
+
+	it("should return a different id for each record", async () => {
+		const first = await provider.create(storedState(["email"]));
+		const second = await provider.create(storedState(["email"]));
+		ok(first !== second);
+	});
+
+	it("should set a record over the record of the id", async () => {
+		const id = await provider.create(storedState(["email"]));
+		const next = storedState(["email", "password"]);
+		await provider.set(id, next);
+		deepEqual(await provider.get(id), next);
+	});
+
+	it("should delete a record", async () => {
+		const id = await provider.create(storedState(["email"]));
+		await provider.delete(id);
+		deepEqual(await provider.get(id), undefined);
+	});
+
+	it("should delete an unknown id without an error", async () => {
+		await provider.delete("unknown");
+	});
+
+	it("should return undefined for an unknown id", async () => {
+		deepEqual(await provider.get("unknown"), undefined);
+	});
+
+	it("should return undefined for a record past its expireAt", async () => {
+		const id = await provider.create(storedState(["email"], -1));
+		deepEqual(await provider.get(id), undefined);
 	});
 }
 

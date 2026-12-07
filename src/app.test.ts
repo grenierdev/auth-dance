@@ -819,7 +819,8 @@ describe("App", () => {
 		it("should document the key set route", async () => {
 			const { paths } = await createAuthDance({ api: apiOptions }).generateOpenAPISchema();
 			ok(paths?.["/.well-known/jwks.json"]?.get);
-			deepEqual(Object.keys(paths ?? {}).length, 16);
+			ok(paths?.["/back"]?.post);
+			deepEqual(Object.keys(paths ?? {}).length, 17);
 		});
 
 		// The library reads address and userAgent from the connection, never from the body.

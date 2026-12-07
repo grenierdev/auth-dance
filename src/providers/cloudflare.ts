@@ -15,7 +15,9 @@ import type {
 	AuthDanceKvProvider,
 	AuthDanceRateLimiterProvider,
 	AuthDanceRateLimiterResult,
+	AuthDanceStateProvider,
 } from "../provider.ts";
+import type { AuthDanceStoredState } from "../state.ts";
 import { AuthDanceStorage } from "../storage.ts";
 
 interface KeyMetadata {
@@ -143,6 +145,68 @@ export class CloudflareKvKvProvider implements AuthDanceKvProvider {
 	}
 }
 
+/**
+ * A state store on Workers KV. It keeps each in-progress dance as JSON under `<prefix><id>`, with a random id.
+ *
+ * Workers KV is eventually consistent. A write is usually visible at once in the location that made it, but KV does
+ * not promise it, and other locations can take 60 seconds or more to see it. A read can then give an earlier step of
+ * the dance, or a record the library deleted when the flow completed. The library reads such a record as a state of
+ * that step, the same way it reads an earlier JWE without a state store. So this store keeps the state on the server,
+ * but it does not make an earlier step stop working at once. A strongly consistent store, a Durable Object for
+ * example, does.
+ *
+ * KV refuses an expiration less than 60 seconds ahead, so a record can stay up to 60 seconds after `expireAt`. `get`
+ * ignores a record past its `expireAt`.
+ */
+export class CloudflareKvStateProvider implements AuthDanceStateProvider {
+	#kv: KVNamespace;
+	#prefix: string;
+
+	/**
+	 * Creates a store on one KV namespace.
+	 *
+	 * @param options `prefix` starts every key of the store. @defaultValue `state/`, which no other key space of the
+	 * library uses, so the store can share the namespace of `CloudflareKvKvProvider`.
+	 */
+	constructor(kv: KVNamespace, options?: { prefix?: string }) {
+		this.#kv = kv;
+		this.#prefix = options?.prefix ?? "state/";
+	}
+
+	/** Writes the record under a new random id, and returns the id. */
+	async create(record: AuthDanceStoredState): Promise<string> {
+		const id = crypto.randomUUID();
+		await this.#put(id, record);
+		return id;
+	}
+
+	/** Reads one record. Returns `undefined` for an unknown id, and for a record past its `expireAt`. */
+	async get(id: string): Promise<AuthDanceStoredState | undefined> {
+		const value = await this.#kv.get(this.#prefix + id);
+		if (value === null) {
+			return undefined;
+		}
+		const record = JSON.parse(value) as AuthDanceStoredState;
+		return new Date(record.expireAt).getTime() <= Date.now() ? undefined : record;
+	}
+
+	/** Writes the record over the record of the id. */
+	async set(id: string, record: AuthDanceStoredState): Promise<void> {
+		await this.#put(id, record);
+	}
+
+	/** Deletes the record of the id. An unknown id is not an error. */
+	async delete(id: string): Promise<void> {
+		await this.#kv.delete(this.#prefix + id);
+	}
+
+	#put(id: string, record: AuthDanceStoredState): Promise<void> {
+		// KV refuses an expiration less than 60 seconds ahead.
+		const ttl = Math.max(60, Math.ceil((new Date(record.expireAt).getTime() - Date.now()) / 1000));
+		return this.#kv.put(this.#prefix + id, JSON.stringify(record), { expirationTtl: ttl });
+	}
+}
+
 export class CloudflareRateLimiterProvider implements AuthDanceRateLimiterProvider {
 	#durableObjectNamespace: DurableObjectNamespace<RateLimiterDurableObject>;
 
@@ -265,15 +329,23 @@ export class CloudflareSendMailAuthDanceChannel implements AuthDanceChannel {
 	}
 }
 
+/**
+ * Builds an `AuthDanceStorage` on the D1, KV and Durable Object adapters.
+ *
+ * @param options `state: true` also keeps the in-progress dances in the same KV namespace, through a
+ * `CloudflareKvStateProvider`. @defaultValue No state store: the client holds the whole state in the JWE.
+ */
 export function createAuthDanceCloudflareStorage(
 	kv: KVNamespace,
 	d1: D1Database,
 	don: DurableObjectNamespace<RateLimiterDurableObject>,
+	options?: { state?: boolean },
 ): AuthDanceStorage {
 	return new AuthDanceStorage({
 		identity: new CloudflareD1IdentityProvider(d1),
 		kv: new CloudflareKvKvProvider(kv),
 		rate_limiter: new CloudflareRateLimiterProvider(don),
+		state: options?.state ? new CloudflareKvStateProvider(kv) : undefined,
 	});
 }
 

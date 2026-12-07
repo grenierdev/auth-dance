@@ -74,6 +74,7 @@ A flow that needs a session also needs a recent sign-in. Past `durations.elevate
 | `request(path, { body?, authenticated?, locale?, headers?, signal? })` | Calls one route with POST and returns the parsed body. A status other than 200 raises the class of the code the body names. |
 | `submitPrompt({ name, value, state, signal? })` | Answers a prompt. The dance calls it for you. |
 | `sendPrompt({ name, state, locale?, signal? })` | Delivers a prompt. The dance calls it for you. |
+| `back({ state, signal? })`                     | Takes a flow back one step, and returns the step before. The dance calls it for you. |
 
 ## AuthDanceClientChoreography
 
@@ -104,7 +105,7 @@ One flow in progress: the dance. It implements `Disposable`. It arms a timer on 
 | `sendPrompt({ name?, locale?, signal? })`| Asks the server to deliver the current input over its channel. |
 | `choose(name)`                           | Picks one branch of a choice. Throws `AuthDanceClientChoreographyPromptError` for a name that is not a branch. |
 | `confirm({ signal? })`                   | Submits the boolean `true` to a confirmation. |
-| `prev()`                                 | Goes back one step. It does nothing on the first step. |
+| `back(signal?)`                          | Goes back one step through `POST /back`: the server takes back what the last answer did. It does nothing on the first step. |
 | `restart(signal?)`                       | Starts the flow again with a fresh state. |
 | `abandon()`                              | Drops the flow. It calls no route. |
 | `onChange(handler)`                      | Calls `handler` each time the dance moves: a new step, a branch picked, an expiry, the end. Returns a `Disposable`. |

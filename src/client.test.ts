@@ -10,7 +10,7 @@ import {
 	AuthDanceNotAuthenticatedError,
 	webStorageStore,
 } from "./client.ts";
-import type { AuthDanceComponentContext } from "./component.ts";
+import type { AuthDanceComponent, AuthDanceComponentContext } from "./component.ts";
 import { EmailAuthDanceComponent } from "./components/email.ts";
 import { OtpAuthDanceComponent } from "./components/otp.ts";
 import { PasswordAuthDanceComponent, pbkdf2PasswordHasher } from "./components/password.ts";
@@ -230,10 +230,17 @@ describe("Client", () => {
 		await choreography.submitPrompt("john.doe@example.com");
 		deepEqual(choreography.current?.type, "password");
 
-		await choreography.prev();
+		await choreography.back();
 		deepEqual(choreography.current?.type, "email");
-		deepEqual(choreography.state, first);
 		deepEqual(choreography.trail, []);
+		// The first step does nothing, and calls no route.
+		const onFirst = choreography.state;
+		await choreography.back();
+		deepEqual(choreography.state, onFirst);
+		// The library took the step back, so the same step takes an answer again.
+		await choreography.submitPrompt("john.doe@example.com");
+		deepEqual(choreography.current?.type, "password");
+		await choreography.back();
 
 		await choreography.restart();
 		deepEqual(choreography.current?.type, "email");
@@ -243,6 +250,36 @@ describe("Client", () => {
 		ok(choreography.done);
 		deepEqual(choreography.current, null);
 		await rejects(() => choreography.submitPrompt("john.doe@example.com"), AuthDanceClientChoreographyStateError);
+	});
+
+	it("should go back from the second round of the first step", async () => {
+		// A first answer opens a second round of the same step. The answer of the second round passes.
+		const gate: AuthDanceComponent = {
+			kind: "challenge",
+			verifiable: false,
+			proves: false,
+			getPrompt: async () => ({ kind: "input", name: "gate", type: "gate", sendable: false }),
+			followPrompt: async (_value, ctx) =>
+				ctx.followUp ? undefined : { prompt: { kind: "input", name: "gate", type: "gate-round", sendable: false }, followUp: 1 },
+			getIdentityComponent: async (component) => [{ kind: "challenge", component, confirmed: false }],
+			verifyPrompt: async () => true,
+		};
+		build({ choreography: sequence("gate", "email", "password"), components: { ...apiOptions.components, gate } });
+		using choreography = await client.signIn();
+		await choreography.submitPrompt("first");
+		deepEqual(choreography.current?.type, "gate-round");
+		await choreography.submitPrompt("second");
+		deepEqual(choreography.current?.type, "email");
+
+		// The library goes back to the first prompt of the step, not to its second round: a round lasts one answer.
+		await choreography.back();
+		deepEqual(choreography.current?.type, "gate");
+		// The client still holds two steps. The library has nothing before the first step, so the client keeps the one it is on.
+		const state = choreography.state;
+		await choreography.back();
+		deepEqual(choreography.current?.type, "gate");
+		deepEqual(choreography.state, state);
+		deepEqual(choreography.toSnapshot().steps.length, 1);
 	});
 
 	it("should keep the progress of a dance in a store", async () => {

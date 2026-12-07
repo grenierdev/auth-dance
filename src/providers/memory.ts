@@ -10,7 +10,9 @@ import type {
 	AuthDanceKvProvider,
 	AuthDanceRateLimiterProvider,
 	AuthDanceRateLimiterResult,
+	AuthDanceStateProvider,
 } from "../provider.ts";
+import type { AuthDanceStoredState } from "../state.ts";
 import { AuthDanceStorage } from "../storage.ts";
 
 /**
@@ -176,6 +178,58 @@ export class MemoryKvProvider implements AuthDanceKvProvider, Disposable {
 	/** Removes the entry for this key. An unknown key is not an error. */
 	unset(key: string): Promise<void> {
 		this.#storage.delete(key);
+		return Promise.resolve();
+	}
+}
+
+/**
+ * An `AuthDanceStateProvider` that holds every in-progress dance in a `Map`. A process restart erases every dance. Use
+ * this provider for tests, not for production. Each process keeps its own dances, so it does not serve more than one
+ * instance. The provider runs no timer: an expired record stays in the map until a read, `delete` or dispose removes
+ * it. Every write stores a clone, and every read returns a clone.
+ */
+export class MemoryStateProvider implements AuthDanceStateProvider, Disposable {
+	#storage = new Map<string, AuthDanceStoredState>();
+
+	/** Empties the map. */
+	[Symbol.dispose](): void {
+		this.#storage.clear();
+	}
+
+	/** The number of records in the map, expired ones included. */
+	get size(): number {
+		return this.#storage.size;
+	}
+
+	/** Stores a clone of the record under a new random id, and returns the id. */
+	create(record: AuthDanceStoredState): Promise<string> {
+		const id = crypto.randomUUID();
+		this.#storage.set(id, structuredClone(record));
+		return Promise.resolve(id);
+	}
+
+	/** Reads one record. A read of an expired record removes it. Returns `undefined` for an unknown or expired id. */
+	get(id: string): Promise<AuthDanceStoredState | undefined> {
+		const record = this.#storage.get(id);
+		if (!record) {
+			return Promise.resolve(undefined);
+		}
+		if (new Date(record.expireAt).getTime() <= Date.now()) {
+			this.#storage.delete(id);
+			return Promise.resolve(undefined);
+		}
+		return Promise.resolve(structuredClone(record));
+	}
+
+	/** Stores a clone of the record under the id, over the record already there. */
+	set(id: string, record: AuthDanceStoredState): Promise<void> {
+		this.#storage.set(id, structuredClone(record));
+		return Promise.resolve();
+	}
+
+	/** Removes the record with this id. An unknown id is not an error. */
+	delete(id: string): Promise<void> {
+		this.#storage.delete(id);
 		return Promise.resolve();
 	}
 }

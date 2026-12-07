@@ -4,7 +4,7 @@ description: The storage adapter interfaces, the memory providers for tests, and
 order: 8
 ---
 
-`AuthDanceStorage` runs on three adapters. The authorization server adds a fourth for its clients. `auth-dance/providers/memory` ships all four for tests, and `auth-dance/providers/cloudflare` ships them for Workers.
+`AuthDanceStorage` runs on three adapters, and an optional fourth, `state`, that keeps the in-progress dances on the server. The authorization server adds one more for its clients. `auth-dance/providers/memory` ships all of them for tests, and `auth-dance/providers/cloudflare` ships all of them for Workers.
 
 ## Interfaces
 
@@ -37,6 +37,19 @@ The library uses the key spaces `session/<id>`, `sessions/<identityId>/<id>`, `o
 | ------ | ----------- |
 | `limit(key, limit, window)` | Counts one hit of the bucket `key`, and answers `{ allowed, retryAfter }`. `window` is in milliseconds; `retryAfter` is in seconds, or `undefined`. |
 
+### AuthDanceStateProvider
+
+Optional. Pass it as `state` to `AuthDanceStorage`, and the server keeps each in-progress dance itself. The JWE the client holds then carries only the id from `create`. Every flow uses this one adapter. See [The prompt loop](/docs/concepts/prompt-loop#keeping-the-state-on-the-server).
+
+| Method | Description |
+| ------ | ----------- |
+| `create(record)` | Writes the first record of a dance, and answers its id. The id can be different from `record.state.id`. |
+| `get(id)` | The record, or `undefined` for an unknown id or an expired record. The library then answers `INVALID_STATE`. |
+| `set(id, record)` | Writes a record over the record of a dance. Each step of the dance calls it. |
+| `delete(id)` | Deletes one record. The library calls it when the flow completes. An unknown id is not a failure. |
+
+A record is `{ state, expireAt }`. `state.id` is the unique id of the dance, and `expireAt`, an ISO 8601 string, is the moment the dance expires. It does not change from one step to the next, so the store can drop the record from then on. A record is a JSON value. A store that serves more than one instance needs to read its own last write.
+
 ### AuthDanceOauth2ClientProvider
 
 | Method | Description |
@@ -55,6 +68,7 @@ import {
 	MemoryIdentityProvider,
 	MemoryKvProvider,
 	MemoryRateLimiterProvider,
+	MemoryStateProvider,
 } from "auth-dance/providers/memory";
 ```
 
@@ -65,6 +79,7 @@ import {
 | `MemoryIdentityProvider` | Identities in a `Map`. The constructor takes `[id, identity]` pairs to seed it. Reads return clones. |
 | `MemoryKvProvider` | Keys in a `Map`. It runs no timer: `get` and `list` ignore an expired entry. `clearExpired()` removes them. |
 | `MemoryRateLimiterProvider` | One fixed window per key, in one process. |
+| `MemoryStateProvider` | In-progress dances in a `Map`, under a random id. It runs no timer: `get` ignores and removes an expired record. `size` counts the records. |
 | `MemoryAuthDanceChannel` | A channel that keeps each message in `messages` and delivers nothing. The constructor takes the prompt type its subscribe prompt reports. `getIdentityChannel` writes the recipient under `data.sms`. |
 | `createAuthDanceMemoryStorage()` | An `AuthDanceStorage` on the three memory adapters. |
 | `MemoryOauth2ClientProvider` | Clients in a `Map`. The constructor takes clients to seed it, for a fixed list of first-party clients. |
@@ -85,6 +100,7 @@ import {
 	CloudflareD1IdentityProvider,
 	CloudflareD1Oauth2ClientProvider,
 	CloudflareKvKvProvider,
+	CloudflareKvStateProvider,
 	CloudflareRateLimiterProvider,
 	CloudflareSendMailAuthDanceChannel,
 	createAuthDanceCloudflareOauth2ClientStorage,
@@ -97,11 +113,14 @@ import {
 | ------ | ----------- |
 | `CloudflareD1IdentityProvider(db)` | Identities in the `identity` table of a D1 database. Lookups by identification use the `mv_identity_identification` table that triggers keep. |
 | `CloudflareKvKvProvider(kv)` | Keys in a Workers KV namespace. Workers KV is eventually consistent for up to about 60 seconds across locations. |
+| `CloudflareKvStateProvider(kv, { prefix? })` | In-progress dances as JSON in a Workers KV namespace, under `prefix` and a random id. The default prefix, `state/`, lets it share the namespace of `CloudflareKvKvProvider`. KV keeps a record for at least 60 seconds, so `get` ignores a record past its `expireAt`. Read the note below before you use it. |
 | `CloudflareRateLimiterProvider(namespace)` | One `RateLimiterDurableObject` per bucket key. |
 | `RateLimiterDurableObject` | The Durable Object class. Export it from the worker. |
 | `CloudflareSendMailAuthDanceChannel(sendMail, { from, replyTo? })` | An email channel on a send-email binding. It sends the `text/plain` and `text/html` bodies to `data.email` of the recipient, and stores a normalized email address on subscribe. |
-| `createAuthDanceCloudflareStorage(kv, d1, namespace)` | An `AuthDanceStorage` on the D1, KV and Durable Object adapters. |
+| `createAuthDanceCloudflareStorage(kv, d1, namespace, { state? })` | An `AuthDanceStorage` on the D1, KV and Durable Object adapters. `state: true` adds a `CloudflareKvStateProvider` on the same namespace. |
 | `CloudflareD1Oauth2ClientProvider(db)` | Clients as JSON in the `oauth2_client` table. |
 | `createAuthDanceCloudflareOauth2ClientStorage(d1)` | An `AuthDanceOauth2ClientStorage` on it. |
+
+> **Note:** Workers KV is eventually consistent. A write is usually visible at once in the location that made it, but KV does not promise it, and other locations can take 60 seconds or more to see it. For that time, a step answered at another location can read an earlier step of the dance, or a record the library deleted when the flow completed. The library reads it as a state of that step, the same way it reads an earlier JWE without a state store. When two writes to one record occur at the same time, the last one stays. `CloudflareKvStateProvider` keeps the state off the client, but an earlier step does not stop working at once. For that, write an `AuthDanceStateProvider` on a strongly consistent store, a Durable Object for example.
 
 The tables are in `src/providers/sqlite.sql` of the repository. See [Cloudflare Workers with D1 and KV](/docs/guides/cloudflare).

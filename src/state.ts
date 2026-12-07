@@ -31,11 +31,15 @@ export interface AuthDanceStateSignIn {
 	kind: "sign-in";
 	/** The names of the components the owner already answered, oldest first. */
 	path: string[];
+	/** The indexes in `path` of the steps the library skipped, with no answer from the owner. `back` removes them with the step before them. */
+	skipped?: number[];
 	/**
 	 * The identity a component resolved, absent until one step resolves it.
 	 * A later step that resolves a different identity fails with `IDENTITY_MISMATCH`.
 	 */
 	identityId?: string;
+	/** The index in `path` of the step that resolved `identityId`. `back` removes the identity together with that step. */
+	identifiedBy?: number;
 	/** The round in progress of a step of more than one round. */
 	followUp?: AuthDanceStateFollowUp;
 }
@@ -46,7 +50,9 @@ export const AuthDanceStateSignIn: v.GenericSchema<AuthDanceStateSignIn> = v.pip
 		id: v.string(),
 		kind: v.literal("sign-in"),
 		path: v.array(v.string()),
+		skipped: v.optional(v.array(v.number())),
 		identityId: v.optional(v.string()),
+		identifiedBy: v.optional(v.number()),
 		followUp: v.optional(AuthDanceStateFollowUp),
 	}),
 	v.title("AuthDanceStateSignIn"),
@@ -203,8 +209,12 @@ export interface AuthDanceStateRecover {
 	component: string;
 	/** The identity the first identification resolved. A validation call before that step fails with `RECOVERY_NOT_IDENTIFIED`. */
 	identityId?: string;
+	/** The index in `path` of the step that resolved `identityId`. `back` removes the identity together with that step. */
+	identifiedBy?: number;
 	/** The names of the recovery steps the owner completed and proved, oldest first. */
 	path: string[];
+	/** The indexes in `path` of the steps the library skipped, with no answer from the owner. `back` removes them with the step before them. */
+	skipped?: number[];
 	/**
 	 * An identification that resolved the identity but proves nothing on its own. While it is set, `submitPrompt` reads
 	 * a value as the proof of control of that identification, the one-time code for an address for example.
@@ -225,7 +235,9 @@ export const AuthDanceStateRecover: v.GenericSchema<AuthDanceStateRecover> = v.p
 		kind: v.literal("recover"),
 		component: v.string(),
 		identityId: v.optional(v.string()),
+		identifiedBy: v.optional(v.number()),
 		path: v.array(v.string()),
+		skipped: v.optional(v.array(v.number())),
 		proving: v.optional(v.string()),
 		verified: v.boolean(),
 		components: v.array(AuthDanceIdentityComponent),
@@ -327,7 +339,10 @@ export const AuthDanceStateDelete: v.GenericSchema<AuthDanceStateDelete> = v.pip
 
 /**
  * Every shape the in-progress dance can take, one per flow. The `kind` field picks the member.
- * The client holds this payload as an encrypted JWE (A256GCM) and passes it as an opaque string to every step.
+ *
+ * The client holds an encrypted JWE (A256GCM) and passes it as an opaque string to every step. Without a state store,
+ * the JWE holds this payload. With a state store, the JWE holds only the id the store gave, and the store holds this
+ * payload.
  */
 export type AuthDanceState =
 	| AuthDanceStateSignIn
@@ -357,4 +372,25 @@ export const AuthDanceState: v.GenericSchema<AuthDanceState> = v.pipe(
 	v.description(
 		"An authentication state object that can represent various authentication processes, including sign-in, sign-up, and component/channel management.",
 	),
+);
+
+/**
+ * What a state store holds for one dance. `state.id` is the unique id of the dance, and `expireAt` is the moment the
+ * dance expires. A JSON value.
+ */
+export interface AuthDanceStoredState {
+	/** The in-progress dance. */
+	state: AuthDanceState;
+	/** The moment the dance expires, as an ISO 8601 string. The store can drop the record from then on. Each step keeps the same moment. */
+	expireAt: string;
+}
+
+/** Parses and validates what a state store gives back. A record that does not match answers `INVALID_STATE`. */
+export const AuthDanceStoredState: v.GenericSchema<AuthDanceStoredState> = v.pipe(
+	v.object({
+		state: AuthDanceState,
+		expireAt: v.pipe(v.string(), v.isoTimestamp()),
+	}),
+	v.title("AuthDanceStoredState"),
+	v.description("The record a state store holds for one dance: the state, and the moment it expires."),
 );

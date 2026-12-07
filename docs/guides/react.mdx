@@ -80,7 +80,7 @@ The hook starts the flow when the node mounts, and again when `flow` or `name` c
 | `error`                                 | The failure of the last refused action                                   |
 | `expired`, `done`                       | The state expired; the flow is over                                      |
 | `choose`, `sendPrompt`, `submitPrompt`, `confirm` | The actions that move the dance                                |
-| `prev`, `restart`, `abandon`, `clearError` | Go back, start again, drop the flow, drop the error                   |
+| `back`, `restart`, `abandon`, `clearError` | Go back, start again, drop the flow, drop the error                   |
 
 > **Note:** The actions never throw. A refused action keeps its failure under `error` and resolves with nothing. Render `error`, and read its `code`, such as `INVALID_PROMPT_VALUE` or `RATE_LIMITED`.
 

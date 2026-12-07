@@ -245,8 +245,8 @@ export interface AuthDanceFlowHandle {
 	 * @returns A bare success, or nothing when the answer was refused.
 	 */
 	confirm(): Promise<AuthDanceResponse | undefined>;
-	/** Goes back one step. It does nothing on the first step. */
-	prev(): Promise<void>;
+	/** Goes back one step, through `POST /back`. It does nothing on the first step. */
+	back(): Promise<void>;
 	/** Takes the flow from the top. A flow whose start was refused starts over from here. */
 	restart(): Promise<void>;
 	/** Drops the flow. It calls no route: the library keeps nothing, so the state simply expires. */
@@ -390,8 +390,8 @@ export function useAuthDanceFlow(options: AuthDanceFlowOptions): AuthDanceFlowHa
 
 	const confirm = useCallback((): Promise<AuthDanceResponse | undefined> => submitPrompt(true), [submitPrompt]);
 
-	const prev = useCallback(async (): Promise<void> => {
-		await run((dance) => dance.prev());
+	const back = useCallback(async (): Promise<void> => {
+		await run((dance) => dance.back());
 	}, [run]);
 
 	const restart = useCallback(async (): Promise<void> => {
@@ -430,13 +430,13 @@ export function useAuthDanceFlow(options: AuthDanceFlowOptions): AuthDanceFlowHa
 			sendPrompt,
 			submitPrompt,
 			confirm,
-			prev,
+			back,
 			restart,
 			abandon,
 			clearError,
 			// `tick` reads as unused here, and it is the whole point: it is what a change of the dance moves.
 		}),
-		[choreography, tick, flow, name, pending, error, choose, sendPrompt, submitPrompt, confirm, prev, restart, abandon, clearError],
+		[choreography, tick, flow, name, pending, error, choose, sendPrompt, submitPrompt, confirm, back, restart, abandon, clearError],
 	);
 }
 

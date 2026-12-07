@@ -3,7 +3,7 @@ import type { JWTPayload } from "jose";
 import { decode } from "jose/base64url";
 import { jwtDecrypt } from "jose/jwt/decrypt";
 import { EncryptJWT } from "jose/jwt/encrypt";
-import { parse } from "valibot";
+import { parse, ValiError } from "valibot";
 import type { AuthDanceChannel } from "./channel.ts";
 import {
 	type AuthDanceChoreography,
@@ -54,6 +54,7 @@ import {
 	InvalidStateError,
 	InvalidStateForFlowError,
 	InvalidValidationValueError,
+	NoPreviousStepError,
 	RateLimitedError,
 	RecoveryNotIdentifiedError,
 	SessionNotFoundError,
@@ -438,7 +439,8 @@ interface AuthDanceAdvance {
  *
  * A flow method returns the first prompt together with the state. The state is a JWE the client keeps and returns
  * with every later call. The client then calls `submitPrompt` until the answer carries the tokens or a plain
- * success result.
+ * success result, and `back` to take the dance back one step. With a state store in `options.storage`, the JWE holds
+ * only the id of the record that holds the state.
  *
  * Each method raises an `AuthDanceError` for a failure the caller can act on. Any other failure escapes as
  * `AuthDanceUnknownError` and carries the original failure in `cause`. `verifyAccessToken` and `mintTokens` let
@@ -457,6 +459,8 @@ export class AuthDanceApi {
 	#issuer: string;
 	// The derived recovery choreographies, for the choreography object they derive from.
 	#recoveryCache: { choreography: AuthDanceChoreography; derived: Map<string, AuthDanceChoreography | null> } | undefined;
+	// The id the state store gave each state this instance read back. A step writes the same record again under it.
+	#storeIds = new WeakMap<AuthDanceState, string>();
 
 	/**
 	 * Builds the state machine from a policy. It decodes `options.secret` one time and keeps the raw key. It checks
@@ -957,12 +961,17 @@ export class AuthDanceApi {
 
 	// #signUpPath counts confirmed components only. The walk stays on the same step until the proof lands.
 	#signUpStepPending(state: AuthDanceStateSignUp): boolean {
+		return this.#signUpPending(state) !== undefined;
+	}
+
+	// The name of the component of the current sign-up step that waits for its validation, or `undefined` for none.
+	#signUpPending(state: AuthDanceStateSignUp): string | undefined {
 		const nextMove = peek(this.#options.choreography, this.#signUpPath(state));
 		if (nextMove === null) {
-			return false;
+			return undefined;
 		}
 		const offered = nextMove.kind === "component" ? [nextMove.component] : nextMove.components.map((c) => c.component);
-		return offered.some((name) => this.#isPending(state.components, name));
+		return offered.find((name) => this.#isPending(state.components, name));
 	}
 
 	/**
@@ -1224,17 +1233,18 @@ export class AuthDanceApi {
 		return { choreographyComponent, authComponent };
 	}
 
-	// Pushes onto `path` each next step whose component says the identity needs nothing more from it. A choice stays
-	// for the owner to answer. Nothing skips before a step of the path proves control, so a person who only knows an
-	// identification cannot tell from the next prompt what the identity holds.
+	// Pushes onto `path` each next step whose component says the identity needs nothing more from it, and notes its
+	// index in `skipped` for #popStep. A choice stays for the owner to answer. Nothing skips before a step of the path
+	// proves control, so a person who only knows an identification cannot tell from the next prompt what the identity
+	// holds.
 	async #skipSteps(
 		choreography: AuthDanceChoreography,
-		path: string[],
+		state: { path: string[]; skipped?: number[] },
 		proves: (name: string) => boolean,
 		context: (name: string) => AuthDanceComponentContext,
 	): Promise<void> {
-		while (path.some(proves)) {
-			const nextMove = peek(choreography, path);
+		while (state.path.some(proves)) {
+			const nextMove = peek(choreography, state.path);
 			if (nextMove?.kind !== "component") {
 				return;
 			}
@@ -1242,7 +1252,32 @@ export class AuthDanceApi {
 			if (!authComponent?.skippable || (await authComponent.skipPrompt?.(context(nextMove.component))) !== true) {
 				return;
 			}
-			path.push(nextMove.component);
+			state.skipped = [...(state.skipped ?? []), state.path.length];
+			state.path.push(nextMove.component);
+		}
+	}
+
+	// Takes the last step the owner answered off `path`, together with the steps the library skipped after it.
+	// Returns the name of that step, or `undefined` for an empty path.
+	#popStep(state: { path: string[]; skipped?: number[] }): string | undefined {
+		for (;;) {
+			const index = state.path.length - 1;
+			const name = state.path.pop();
+			if (name === undefined || !state.skipped?.includes(index)) {
+				return name;
+			}
+			state.skipped = state.skipped.filter((skipped) => skipped !== index);
+			if (state.skipped.length === 0) {
+				delete state.skipped;
+			}
+		}
+	}
+
+	// The identity goes with the step that resolved it.
+	#dropIdentityPast(state: { path: string[]; identityId?: string; identifiedBy?: number }): void {
+		if (state.identifiedBy !== undefined && state.identifiedBy >= state.path.length) {
+			delete state.identityId;
+			delete state.identifiedBy;
 		}
 	}
 
@@ -1576,7 +1611,7 @@ export class AuthDanceApi {
 		// An address on the path counts toward the proof, because the path holds it only once its one-time code landed.
 		await this.#skipSteps(
 			recovery,
-			state.path,
+			state,
 			(name) => this.#provesInRecovery(name),
 			(name) => this.#recoverContext(state, name, identity),
 		);
@@ -1707,8 +1742,13 @@ export class AuthDanceApi {
 	// The issuer must travel as the `iss` claim. #decryptState checks that claim.
 	//
 	// A round in progress lasts one response only: the next state keeps `followUp` only when #followPrompt gives it.
-	#encryptState(state: AuthDanceState, expireAt: Date, followUp?: AuthDanceStateFollowUp): Promise<string> {
-		return new EncryptJWT({ state: { ...state, followUp } })
+	//
+	// With a state store, the JWE holds the id of the record in `ref`, and the store holds the state. A dance has one
+	// record: the first step creates it, and each later step writes over it.
+	async #encryptState(state: AuthDanceState, expireAt: Date, followUp?: AuthDanceStateFollowUp): Promise<string> {
+		const next = { ...state, followUp };
+		const payload = this.#options.storage.hasStateStore ? { ref: await this.#storeState(state, next, expireAt) } : { state: next };
+		return new EncryptJWT(payload)
 			.setProtectedHeader({ alg: "dir", enc: "A256GCM" })
 			.setIssuer(this.#issuer)
 			.setIssuedAt()
@@ -1716,6 +1756,20 @@ export class AuthDanceApi {
 			.encrypt(this.#decodedSecret);
 	}
 
+	async #storeState(state: AuthDanceState, next: AuthDanceState, expireAt: Date): Promise<string> {
+		const record = { state: next, expireAt: expireAt.toISOString() };
+		const id = this.#storeIds.get(state);
+		if (id === undefined) {
+			const created = await this.#options.storage.createState(record);
+			this.#storeIds.set(state, created);
+			return created;
+		}
+		await this.#options.storage.setState(id, record);
+		return id;
+	}
+
+	// A JWE of the other mode is not a state of this deployment: with a state store, a JWE that carries the whole state
+	// would let the client replay any step.
 	async #decryptState(value: string): Promise<{ state: AuthDanceState; expireAt: Date }> {
 		const payload = await jwtDecrypt(value, this.#decodedSecret, { issuer: this.#issuer }).then(
 			({ payload }) => payload,
@@ -1724,11 +1778,39 @@ export class AuthDanceApi {
 		if (!payload?.exp) {
 			throw new InvalidStateError();
 		}
-		try {
-			return { state: parse(AuthDanceState, payload.state), expireAt: new Date(payload.exp * 1000) };
-		} catch (cause) {
-			throw new InvalidStateError("state payload does not match the schema", { cause });
+		const expireAt = new Date(payload.exp * 1000);
+		if (!this.#options.storage.hasStateStore) {
+			try {
+				return { state: parse(AuthDanceState, payload.state), expireAt };
+			} catch (cause) {
+				throw new InvalidStateError("state payload does not match the schema", { cause });
+			}
 		}
+		if (typeof payload.ref !== "string") {
+			throw new InvalidStateError("the state names no record of the state store");
+		}
+		// A failure of the adapter itself escapes as it stands. Only a record that does not match the schema is an invalid state.
+		const record = await this.#options.storage.getState(payload.ref).catch((cause) => {
+			throw cause instanceof ValiError
+				? new InvalidStateError("the record of the state store does not match the schema", { cause })
+				: cause;
+		});
+		if (!record) {
+			throw new InvalidStateError("the state store holds no record under the id");
+		}
+		this.#storeIds.set(record.state, payload.ref);
+		return { state: record.state, expireAt };
+	}
+
+	// A completed flow leaves nothing in the state store. A failed delete does not fail the flow, because the identity
+	// and the session are already written. The record then stays until it expires.
+	async #forgetState(state: AuthDanceState): Promise<void> {
+		const id = this.#storeIds.get(state);
+		if (id === undefined) {
+			return;
+		}
+		this.#storeIds.delete(state);
+		await this.#options.storage.deleteState(id).catch(() => undefined);
 	}
 
 	/**
@@ -2236,6 +2318,255 @@ export class AuthDanceApi {
 		return this.#guard("submitPrompt", () => this.#submitPrompt(options));
 	}
 
+	/**
+	 * Takes the dance back one step, and returns the prompt of that step again.
+	 *
+	 * Each flow takes back what its last `submitPrompt` did:
+	 *
+	 * - A round in progress of a step of more than one round goes back to the first prompt of that step.
+	 * - A sign-in and a step of a recovery dance take the last answered step off the path, together with the steps the
+	 *   library skipped after it. The identity goes too when that step resolved it.
+	 * - A value that waits for its validation goes back to the prompt that collected it. A sign-up, an enroll, a rotate,
+	 *   a recover and a subscribe drop the value.
+	 * - A sign-up step that a validation confirmed goes back to that validation. A sign-up step with no validation goes
+	 *   back to the prompt that collected it.
+	 * - A rotate that proved control of the current value goes back to that proof.
+	 * - A recovery whose dance is complete goes back to its last step, or to the validation of the address that step
+	 *   resolved the identity through.
+	 *
+	 * The method writes nothing but the state. A one-time code that the library already delivered stays valid until it
+	 * expires. Without a state store, the state of every earlier step also stays valid until the dance expires.
+	 *
+	 * This method consumes no bucket and needs no access token. The dance keeps its `expireAt`.
+	 *
+	 * @param options `state` is the opaque string the previous call returned.
+	 * @returns The state and the prompt of the step before.
+	 * @throws InvalidStateError when the state does not decrypt, carries no expiry, or no longer matches the schema.
+	 * @throws NoPreviousStepError when the dance is on its first prompt, or the flow is one confirmation.
+	 * @throws SessionNotFoundError or IdentityNotFoundError when the session or the identity the state names is gone.
+	 */
+	back(options: { state: string }): Promise<AuthDanceResponseState> {
+		return this.#guard("back", () => this.#back(options));
+	}
+
+	async #back(options: { state: string }): Promise<AuthDanceResponseState> {
+		const { state, expireAt } = await this.#decryptState(options.state);
+		if ("followUp" in state && state.followUp !== undefined) {
+			// The first prompt of the step reads no round in progress.
+			delete state.followUp;
+		} else {
+			this.#undo(state);
+		}
+		return this.#stepResponse(state, expireAt);
+	}
+
+	// Takes back the last step of the flow, the way the matching branch of a submit took it forward.
+	#undo(state: AuthDanceState): void {
+		switch (state.kind) {
+			case "sign-in":
+				if (this.#popStep(state) === undefined) {
+					throw new NoPreviousStepError(state.kind);
+				}
+				this.#dropIdentityPast(state);
+				return;
+			case "sign-up":
+				this.#undoSignUp(state);
+				return;
+			case "enroll":
+				// The collected value waits for its validation. A confirmed one completes the flow.
+				if (state.components.length === 0) {
+					throw new NoPreviousStepError(state.kind);
+				}
+				state.components = [];
+				return;
+			case "rotate":
+				if (state.components.length > 0) {
+					state.components = [];
+					return;
+				}
+				// A component with no verification starts out proven, so its rotate has nothing before the replacement.
+				if (state.verified && this.#options.components[state.component]?.verificationComponent) {
+					state.verified = false;
+					return;
+				}
+				throw new NoPreviousStepError(state.kind);
+			case "recover":
+				this.#undoRecover(state);
+				return;
+			case "subscribe":
+				if (!state.validating) {
+					throw new NoPreviousStepError(state.kind);
+				}
+				state.validating = false;
+				state.channel = { kind: "channel", component: state.channel.component, confirmed: false, data: {} };
+				return;
+			default:
+				// An unenroll, an unsubscribe and a delete are one confirmation.
+				throw new NoPreviousStepError(state.kind);
+		}
+	}
+
+	// A sign-up keeps no path: #signUpPath walks the confirmed records. A record that waits for its validation drops.
+	// Otherwise the last step the owner answered goes back to its validation, or drops when it has none.
+	#undoSignUp(state: AuthDanceStateSignUp): void {
+		const pending = this.#signUpPending(state);
+		if (pending !== undefined) {
+			this.#dropCollected(state, pending);
+			return;
+		}
+		// A step whose record came from another step was never answered: the walk went past it.
+		const answered = this.#signUpPath(state).findLast(
+			(name) => !state.components.some((c) => c.kind !== "channel" && c.component === name && c.linkedTo?.length),
+		);
+		if (answered === undefined) {
+			throw new NoPreviousStepError(state.kind);
+		}
+		if (!this.#options.components[answered]?.verificationComponent) {
+			this.#dropCollected(state, answered);
+			return;
+		}
+		// The records that #confirmLinked confirmed on the proof of this step go back to unconfirmed with it.
+		for (const c of state.components) {
+			if (c.kind !== "channel" && (c.component === answered || c.linkedTo?.includes(answered))) {
+				c.confirmed = false;
+			}
+		}
+	}
+
+	// The records one step collected: its own, and the records it contributed under a link to it.
+	#dropCollected(state: AuthDanceStateSignUp, name: string): void {
+		state.components = state.components.filter((c) => c.component !== name && !c.linkedTo?.includes(name));
+	}
+
+	#undoRecover(state: AuthDanceStateRecover): void {
+		if (state.proving !== undefined) {
+			delete state.proving;
+			this.#dropIdentityPast(state);
+			return;
+		}
+		if (state.verified) {
+			if (state.components.length > 0) {
+				state.components = [];
+				return;
+			}
+			// The step that completed the recovery dance also marked it verified.
+			state.verified = false;
+		}
+		const name = this.#popStep(state);
+		if (name === undefined) {
+			throw new NoPreviousStepError(state.kind);
+		}
+		// The step reached the path once its proof landed. It goes back to that proof, and keeps the identity it resolved.
+		if (this.#needsRecoveryProof(name)) {
+			state.proving = name;
+			return;
+		}
+		this.#dropIdentityPast(state);
+	}
+
+	// The prompt a state waits on, built the way the submit that wrote the state built it.
+	async #stepResponse(state: AuthDanceState, expireAt: Date): Promise<AuthDanceResponseState> {
+		const respond = async (prompt: AuthDancePrompt): Promise<AuthDanceResponseState> => ({
+			state: await this.#encryptState(state, expireAt),
+			prompt,
+			expireAt,
+		});
+		switch (state.kind) {
+			case "sign-in":
+				return this.#promptResponse(state, this.#nextMove(this.#options.choreography, state.path), expireAt, "sign-in");
+			case "sign-up": {
+				const pending = this.#signUpPending(state);
+				if (pending !== undefined) {
+					const { ctx, verificationAuthDanceComponent } = await this.#resolveVerification(state, pending);
+					return respond(await verificationAuthDanceComponent.getPrompt(ctx));
+				}
+				return this.#promptResponse(state, this.#nextMove(this.#options.choreography, this.#signUpPath(state)), expireAt, "sign-up");
+			}
+			case "enroll": {
+				if (this.#awaitsValidation(state)) {
+					const { ctx, verificationAuthDanceComponent } = await this.#resolveEnrollVerification(state);
+					return respond(await verificationAuthDanceComponent.getPrompt(ctx));
+				}
+				const { identity } = await this.#getSessionAndIdentity(state.sessionId);
+				return respond(await this.#requireComponent(state.component).getPrompt(this.#enrollContext(state, identity)));
+			}
+			case "rotate": {
+				// Serves both rounds: control of the enrolled value, then the proof of the replacement.
+				if (this.#awaitsValidation(state)) {
+					const { ctx, verificationAuthDanceComponent } = await this.#resolveRotateVerification(state);
+					return respond(await verificationAuthDanceComponent.getPrompt(ctx));
+				}
+				const { identity } = await this.#getSessionAndIdentity(state.sessionId);
+				return respond(await this.#requireComponent(state.component).getPrompt(this.#rotateContext(state, identity)));
+			}
+			case "recover": {
+				if (state.proving !== undefined) {
+					const control = await this.#resolveRecoverControl(state, await this.#recoverIdentity(state));
+					return respond(await control.verificationAuthDanceComponent.getPrompt(control.ctx));
+				}
+				if (!state.verified) {
+					return this.#promptResponse(
+						state,
+						this.#nextMove(this.#requireRecoveryChoreography(state.component), state.path),
+						expireAt,
+						"recover",
+					);
+				}
+				const identity = await this.#recoverIdentity(state);
+				if (this.#awaitsValidation(state)) {
+					const { ctx, verificationAuthDanceComponent } = await this.#resolveRecoverResetVerification(state, identity);
+					return respond(await verificationAuthDanceComponent.getPrompt(ctx));
+				}
+				const { authComponent, ctx } = this.#resolveRecoverReset(state, identity);
+				return respond(await authComponent.getPrompt(ctx));
+			}
+			case "subscribe": {
+				const { identity } = await this.#getSessionAndIdentity(state.sessionId);
+				if (state.validating) {
+					return respond(
+						await new OtpAuthDanceComponent({ channel: state.channel.component }).getPrompt(this.#subscribeContext(state, identity)),
+					);
+				}
+				const channel = this.#options.channels[state.channel.component];
+				if (!channel) {
+					throw new UnknownChannelError(state.channel.component);
+				}
+				return respond(
+					await channel.getPrompt({
+						storage: this.#options.storage,
+						stateId: state.id,
+						name: state.channel.component,
+						flow: "subscribe",
+						identity,
+					}),
+				);
+			}
+			default:
+				// A runtime guard. #undo already refused the confirmation flows, and the state can carry a kind the schema does not know.
+				throw new InvalidStateForFlowError((state as AuthDanceState).kind);
+		}
+	}
+
+	// The next step of a path that is shorter than a path that had one. It is null only when the choreography changed.
+	#nextMove(
+		choreography: AuthDanceChoreography,
+		path: string[],
+	): AuthDanceChoreographyComponent | AuthDanceChoreographyChoice<AuthDanceChoreographyComponent> {
+		const nextMove = peek(choreography, path);
+		if (nextMove === null) {
+			throw new InvalidStateError("the choreography holds no step after the path of the state");
+		}
+		return nextMove;
+	}
+
+	#requireComponent(name: string): AuthDanceComponent {
+		const authComponent = this.#options.components[name];
+		if (!authComponent) {
+			throw new UnknownComponentError(name);
+		}
+		return authComponent;
+	}
+
 	async #submitPrompt(options: {
 		name: string;
 		value: unknown;
@@ -2246,9 +2577,13 @@ export class AuthDanceApi {
 		const { state, expireAt } = await this.#decryptState(options.state);
 		// The method consumes the bucket before it reads the value, so a wrong value costs a slot.
 		await this.#consumeRateLimit("verify", this.#stateSubject(state));
-		return this.#awaitsValidation(state)
-			? this.#submitValidationStep(state, expireAt, options)
-			: this.#submitPromptStep(state, expireAt, options);
+		const response = this.#awaitsValidation(state)
+			? await this.#submitValidationStep(state, expireAt, options)
+			: await this.#submitPromptStep(state, expireAt, options);
+		if (!("state" in response)) {
+			await this.#forgetState(state);
+		}
+		return response;
 	}
 
 	// The bag both branches hand to #advance. Each branch overrides the keys its own flow decides.
@@ -2295,6 +2630,9 @@ export class AuthDanceApi {
 			const identity = await this.#acceptStep(authComponent, choreographyComponent.component, options.value, ctx, known, (name) =>
 				this.#proves(name),
 			);
+			if (identity && state.identityId === undefined) {
+				state.identifiedBy = state.path.length;
+			}
 			state.path.push(choreographyComponent.component);
 			if (identity) {
 				state.identityId = identity.id;
@@ -2302,7 +2640,7 @@ export class AuthDanceApi {
 			}
 			await this.#skipSteps(
 				this.#options.choreography,
-				state.path,
+				state,
 				(name) => this.#proves(name),
 				(name) => this.#signInContext(state, name, identity),
 			);
@@ -2474,6 +2812,10 @@ export class AuthDanceApi {
 					// A step before the first identification, a proof of work for example. It proves nothing.
 					state.path.push(name);
 					return this.#continueRecovery(state, undefined, expireAt);
+				}
+				if (state.identityId === undefined) {
+					// The step lands at this index of the path, at once or once its proof lands.
+					state.identifiedBy = state.path.length;
 				}
 				state.identityId = identity.id;
 				if (this.#needsRecoveryProof(name)) {

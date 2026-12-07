@@ -39,7 +39,8 @@ The HTTP layer answers 429 for `RATE_LIMITED`, and 500 for every other code. A b
 
 | Code | Class | When |
 | ---- | ----- | ---- |
-| `INVALID_STATE` | `InvalidStateError` | The state does not decrypt, carries no expiry, or does not match the schema. An expired state answers this code. |
+| `INVALID_STATE` | `InvalidStateError` | The state does not decrypt, carries no expiry, or does not match the schema. An expired state answers this code. With a state store, so does a JWE that carries a whole state, and an id the store no longer holds. Without one, so does a JWE that names a record. |
+| `NO_PREVIOUS_STEP` | `NoPreviousStepError` | `back` found no step to go back to: the flow is on its first prompt, or the flow is one confirmation. |
 | `INVALID_STATE_FOR_FLOW` | `InvalidStateForFlowError` | The step does not accept the flow of the state, for example `sendPrompt` on a confirmation. |
 | `FRESH_SIGN_IN_REQUIRED` | `FreshSignInRequiredError` | The sign-in is older than `durations.elevated`. A refresh does not help: sign in again. |
 | `RATE_LIMITED` | `RateLimitedError` | A bucket is empty. `retryAfter` holds the wait in seconds, or `undefined`. |
@@ -63,7 +64,7 @@ The HTTP layer answers 429 for `RATE_LIMITED`, and 500 for every other code. A b
 | ---- | ----- | ---- |
 | `COMPONENT_ALREADY_ENROLLED` | `ComponentAlreadyEnrolledError` | `enroll` named a component the identity holds. |
 | `COMPONENT_NOT_ENROLLED` | `ComponentNotEnrolledError` | `unenroll` or `rotate` named a component the identity does not hold. |
-| `COMPONENT_ALREADY_COLLECTED` | `ComponentAlreadyCollectedError` | The flow already collected a value for this component, for example after `prev()`. |
+| `COMPONENT_ALREADY_COLLECTED` | `ComponentAlreadyCollectedError` | The flow already collected a value for this component, for example in the replay of an earlier state. |
 | `COMPONENT_NOT_COLLECTED` | `ComponentNotCollectedError` | The state holds no collected value for the component. |
 | `WOULD_LOCK_OUT` | `WouldLockOutError` | An unenroll or an unsubscribe would leave no complete path. |
 | `COMPONENT_IN_USE` | `ComponentInUseError` | A removal would leave a record that names a component which is gone, and the library cannot take it down. |

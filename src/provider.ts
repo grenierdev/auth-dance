@@ -1,4 +1,5 @@
 import type { AuthDanceIdentity } from "./identity.ts";
+import type { AuthDanceStoredState } from "./state.ts";
 
 /**
  * The adapter that holds every identity: its id, its free-form data bag and its components.
@@ -72,6 +73,43 @@ export interface AuthDanceKvProvider {
 	set: (key: string, value: string, ttl?: number) => Promise<void>;
 	/** Delete one key. A key that holds nothing is not a failure. */
 	unset: (key: string) => Promise<void>;
+}
+
+/**
+ * The adapter that holds the in-progress dances, when the deployment keeps the state on the server. It is optional:
+ * without it, the client holds the whole state in the encrypted JWE.
+ *
+ * With it, the JWE holds only the id that `create` returns. Each step of the dance writes the same record again with
+ * `set`, so one dance has one id from start to end, and an earlier JWE of the dance reads the current state. The
+ * library deletes the record when the flow completes. A dance the owner does not complete stays until `expireAt`.
+ *
+ * Every flow uses this one adapter. The library reads and writes the in-progress dances through nothing else.
+ */
+export interface AuthDanceStateProvider {
+	/**
+	 * Write the first record of a dance.
+	 *
+	 * @param record The state, which holds the unique id of the dance in `state.id`, and the moment it expires.
+	 * @returns The id the library puts in the JWE. It can be different from `record.state.id`. The JWE is encrypted, so
+	 * the client cannot read the id or change it.
+	 */
+	create: (record: AuthDanceStoredState) => Promise<string>;
+	/**
+	 * Read the record of a dance.
+	 *
+	 * @param id The id that `create` returned.
+	 * @returns The record, or `undefined` for an id the store does not hold, or a record that expired. The library then
+	 * answers `INVALID_STATE`.
+	 */
+	get: (id: string) => Promise<AuthDanceStoredState | undefined>;
+	/**
+	 * Write a record over the record of a dance. `record.expireAt` does not change from one step to the next.
+	 *
+	 * @param id The id that `create` returned.
+	 */
+	set: (id: string, record: AuthDanceStoredState) => Promise<void>;
+	/** Delete the record of a dance. An id the store does not hold is not a failure. */
+	delete: (id: string) => Promise<void>;
 }
 
 /** The answer to one hit of a rate limit bucket: whether the call may continue, and how long a retry must wait. */

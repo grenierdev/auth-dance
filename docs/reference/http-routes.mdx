@@ -6,7 +6,7 @@ order: 9
 
 ## Core routes
 
-`createAuthDance` mounts 16 routes, under `app.basePath` when you give one. `auth.generateOpenAPISchema()` documents each one.
+`createAuthDance` mounts 17 routes, under `app.basePath` when you give one. `auth.generateOpenAPISchema()` documents each one.
 
 | Method | Path                      | Purpose | Needs |
 | ------ | ------------------------- | ------- | ----- |
@@ -16,6 +16,7 @@ order: 9
 | POST   | `/recover`                | Start a recovery. Body: `{ name }` | Nothing |
 | POST   | `/submit-prompt`          | Answer the current prompt of any flow. Body: `{ name, value, state }` | Nothing |
 | POST   | `/send-prompt`            | Deliver the current prompt over its channel. Body: `{ name, state, locale? }` | Nothing |
+| POST   | `/back`                   | Take the flow back one step, and answer the prompt of that step again. Body: `{ state }` | Nothing |
 | POST   | `/refresh-token`          | Exchange a refresh token of a dance. Body: `{ refresh_token }` | Nothing |
 | POST   | `/sign-out`               | Destroy the session, or every session of a dance with `{ others: true }` | `account` |
 | POST   | `/list-sessions`          | List every session of a dance of the identity, oldest first, with `current` | `account`, a live session |
@@ -29,7 +30,7 @@ order: 9
 
 A route that needs `account` takes the access token in `Authorization: Bearer`. A fresh sign-in means a sign-in no older than `durations.elevated`.
 
-The start routes and `/submit-prompt` answer `{ state, prompt, expireAt }` while a step remains. `/submit-prompt` answers the tokens on the last step of a sign-in or a sign-up, and `{ success: true }` on the last step of any other flow.
+The start routes and `/submit-prompt` answer `{ state, prompt, expireAt }` while a step remains. `/submit-prompt` answers the tokens on the last step of a sign-in or a sign-up, and `{ success: true }` on the last step of any other flow. `/back` always answers `{ state, prompt, expireAt }`, or `NO_PREVIOUS_STEP` on the first prompt and in a flow that is one confirmation. See [The prompt loop](/docs/concepts/prompt-loop#going-back-a-step).
 
 ### Answers and errors
 

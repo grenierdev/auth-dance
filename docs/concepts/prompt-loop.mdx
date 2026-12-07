@@ -1,6 +1,6 @@
 ---
 title: The prompt loop
-description: How a client runs any flow as one loop of prompts, with an encrypted state that the server never stores.
+description: How a client runs any flow as one loop of prompts, with an encrypted state that the client holds, or that a state store keeps on the server.
 order: 5
 ---
 
@@ -31,9 +31,35 @@ console.log(client.identity, client.tokens);
 
 ## The state
 
-The server keeps nothing between two calls. Each answer carries an opaque `state`: a JWE, encrypted with the `secret` option. The client sends it back with the next call. The state holds the flow, the steps done, the identity resolved so far and the values collected so far. It expires at `expireAt`, and an answer never moves that moment.
+By default, the server keeps nothing between two calls. Each answer carries an opaque `state`: a JWE, encrypted with the `secret` option. The client sends it back with the next call. The state holds the flow, the steps done, the identity resolved so far and the values collected so far. It expires at `expireAt`, and an answer never moves that moment. A state of an earlier step stays valid until the dance expires.
 
-Because the state is all the server needs, the client can step back: `dance.prev()` returns to the state of the previous step. A step that already collected a value answers `COMPONENT_ALREADY_COLLECTED` when it gets a second value. `dance.restart()` starts the flow again with a fresh state.
+### Keeping the state on the server
+
+Give the storage a `state` adapter, and the server keeps the state itself. The JWE then holds only the id that the adapter gave the dance, with the issuer and the expiry. Each step writes over the same record, so one dance has one id from start to end, and an earlier JWE of the dance reads the current state. The library deletes the record when the flow completes. A dance the owner does not complete stays until `expireAt`.
+
+```ts
+import { MemoryStateProvider } from "auth-dance/providers/memory";
+
+const storage = new AuthDanceStorage({ identity, kv, rate_limiter, state: new MemoryStateProvider() });
+```
+
+Every flow uses this one adapter. With a state store, the server refuses a JWE that carries a whole state, and without one it refuses a JWE that names a record. Both answer `INVALID_STATE`. See [Providers](/docs/reference/providers#authdancestateprovider) for the interface.
+
+### Going back a step
+
+`dance.back()` calls `POST /back`. The server takes back what the last answer did, flow by flow, the same way it took the dance forward:
+
+| The last answer | What `back` does |
+| --------------- | ---------------- |
+| A round of a step of more than one round | Back to the first prompt of that step |
+| A sign-in step, or a step of a recovery dance | Takes the step off the path, with the steps the library skipped after it. The identity goes too when that step resolved it. |
+| A value that now waits for its validation | Drops the value, and asks for it again |
+| A sign-up step a validation confirmed | Back to that validation |
+| A sign-up step with no validation | Drops the value, and asks for it again |
+| The proof of control of a rotate | Back to that proof |
+| The step that completed a recovery dance | Back to that step, or to the validation of the address it resolved the identity through |
+
+On the first prompt, and in a flow that is one confirmation, the server answers `NO_PREVIOUS_STEP`, and `dance.back()` does nothing. `back` writes nothing but the state: a one-time code the server already delivered stays valid until it expires. `dance.restart()` starts the flow again with a fresh state.
 
 ## Three kinds of prompt
 

@@ -69,7 +69,7 @@ Starts one flow and drives it. It starts when the node mounts, and again when `f
 | `sendPrompt({ name?, locale? })` | `Promise<void>`   | Delivers the current input over its channel. |
 | `submitPrompt(value, { name? })` | `Promise<AuthDanceResponse \| undefined>` | Answers the current input. `undefined` when refused. |
 | `confirm()`    | `Promise<AuthDanceResponse \| undefined>` | Submits `true` to a confirmation. |
-| `prev()`       | `Promise<void>`                   | Goes back one step. |
+| `back()`       | `Promise<void>`                   | Goes back one step, through `POST /back`. |
 | `restart()`    | `Promise<void>`                   | Starts the flow again. A flow whose start failed starts over from here. |
 | `abandon()`    | `Promise<void>`                   | Drops the flow. It calls no route. |
 | `clearError()` | `void`                            | Drops `error`. |

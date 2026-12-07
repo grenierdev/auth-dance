@@ -32,7 +32,13 @@ import type { AuthDanceIdentity, AuthDanceIdentityComponent } from "./identity.t
 import { AuthDanceKeys, generateSigningKey } from "./keys.ts";
 import { generateKey, totp as totpCode } from "./otp.ts";
 import type { AuthDanceKvProvider } from "./provider.ts";
-import { MemoryAuthDanceChannel, MemoryIdentityProvider, MemoryKvProvider, MemoryRateLimiterProvider } from "./providers/memory.ts";
+import {
+	MemoryAuthDanceChannel,
+	MemoryIdentityProvider,
+	MemoryKvProvider,
+	MemoryRateLimiterProvider,
+	MemoryStateProvider,
+} from "./providers/memory.ts";
 import type { AuthDanceResponse, AuthDanceResponseState, AuthDanceResponseTokens } from "./response.ts";
 import { AuthDanceStorage } from "./storage.ts";
 
@@ -40,6 +46,35 @@ import { AuthDanceStorage } from "./storage.ts";
 const TEST_PASSWORD_HASHER = pbkdf2PasswordHasher(1);
 // 32 characters, above the 16-byte floor of the component.
 const TEST_PASSWORD_PEPPER = "tQ3vX9pL2mR7wK5nB8cF1hJ4dG6sA0zE";
+
+// A step that proves nothing and accepts any value. `skippable` makes the library go past it after a proof. `rounds`
+// makes the first answer open a second round of the step, and the answer of that round pass.
+function stub(name: string, options?: { skippable?: boolean; rounds?: boolean }): AuthDanceComponent {
+	return {
+		kind: "challenge",
+		verifiable: false,
+		proves: false,
+		skippable: options?.skippable,
+		skipPrompt: options?.skippable ? async () => true : undefined,
+		getPrompt: async () => ({ kind: "input", name, type: name, sendable: false }),
+		followPrompt: options?.rounds
+			? async (_value, ctx) =>
+					ctx.followUp ? undefined : { prompt: { kind: "input", name, type: `${name}-round`, sendable: false }, followUp: 1 }
+			: undefined,
+		getIdentityComponent: async (component) => [{ kind: "challenge", component, confirmed: false }],
+		verifyPrompt: async () => true,
+	};
+}
+
+function isCode(code: string): (error: unknown) => boolean {
+	return (error) => error instanceof AuthDanceError && error.code === code;
+}
+
+// The type of the input an answer asks for next.
+function promptType(response: AuthDanceResponse): string | undefined {
+	ok("state" in response);
+	return response.prompt.kind === "input" ? response.prompt.type : undefined;
+}
 
 describe("Api", () => {
 	let storage: AuthDanceStorage;
@@ -3377,6 +3412,285 @@ describe("Api", () => {
 			await api.sendPrompt({ name: "email", locale: "en", state: result2.state });
 			await api.submitPrompt({ name: "email", value: channelEmail.messages[0].content["text/x-code"], state: result2.state });
 			deepEqual(calls, 1);
+		});
+	});
+
+	describe("back", () => {
+		function build(overrides: Partial<AuthDanceApiOptions> = {}): AuthDanceApi {
+			api = new AuthDanceApi({
+				...apiOptions,
+				components: {
+					...apiOptions.components,
+					notice: stub("notice", { skippable: true }),
+					extra: stub("extra"),
+					gate: stub("gate", { rounds: true }),
+				},
+				...overrides,
+			});
+			return api;
+		}
+
+		// The one-time code of the last message the channel took, once the library delivered the prompt.
+		async function send(state: string, name: string = "email", channel: MemoryAuthDanceChannel = channelEmail): Promise<string> {
+			await api.sendPrompt({ name, locale: "en", state });
+			const code = channel.messages.at(-1)?.content["text/x-code"];
+			ok(code);
+			return code;
+		}
+
+		beforeEach(async () => {
+			build();
+			await johnDoe();
+		});
+
+		describe("sign-in", () => {
+			it("should refuse to go back from the first prompt", async () => {
+				const started = await api.signIn();
+				await rejects(() => api.back({ state: started.state }), isCode("NO_PREVIOUS_STEP"));
+			});
+
+			it("should take back the step and the identity it resolved", async () => {
+				const jane = await seedIdentity({ name: "Jane Doe" }, async (seed) => [
+					...(await email.getIdentityComponent("email", "jane.doe@example.com", true)),
+					...(await password.getIdentityComponent("password", "bar", true, seed("password"))),
+				]);
+				const started = await api.signIn();
+				const next = await api.submitPrompt({ name: "email", value: "john.doe@example.com", state: started.state });
+				deepEqual(promptType(next), "password");
+				const back = await api.back({ state: (next as AuthDanceResponseState).state });
+				deepEqual(promptType(back), "email");
+				// Another address resolves another identity: the state holds no identity any more.
+				const other = await api.submitPrompt({ name: "email", value: "jane.doe@example.com", state: back.state });
+				ok("state" in other);
+				const done = await api.submitPrompt({ name: "password", value: "bar", state: other.state });
+				ok("tokens" in done);
+				deepEqual(done.identity.id, jane.id);
+			});
+
+			it("should take back the steps the library skipped with the step before them", async () => {
+				build({ choreography: sequence("email", "password", "notice", "extra") });
+				const started = await api.signIn();
+				const next = await api.submitPrompt({ name: "email", value: "john.doe@example.com", state: started.state });
+				ok("state" in next);
+				const past = await api.submitPrompt({ name: "password", value: "foo", state: next.state });
+				// The notice needs nothing more, so the library went past it.
+				deepEqual(promptType(past), "extra");
+				const back = await api.back({ state: (past as AuthDanceResponseState).state });
+				deepEqual(promptType(back), "password");
+				const again = await api.submitPrompt({ name: "password", value: "foo", state: back.state });
+				deepEqual(promptType(again), "extra");
+				const done = await api.submitPrompt({ name: "extra", value: true, state: (again as AuthDanceResponseState).state });
+				ok("tokens" in done);
+			});
+
+			it("should take a round in progress back to the first prompt of its step", async () => {
+				build({ choreography: sequence("gate", "email", "password") });
+				const started = await api.signIn();
+				deepEqual(started.prompt.kind === "input" && started.prompt.type, "gate");
+				const round = await api.submitPrompt({ name: "gate", value: "x", state: started.state });
+				deepEqual(promptType(round), "gate-round");
+				const back = await api.back({ state: (round as AuthDanceResponseState).state });
+				deepEqual(promptType(back), "gate");
+				// The step starts over: the first answer opens the second round again.
+				deepEqual(promptType(await api.submitPrompt({ name: "gate", value: "x", state: back.state })), "gate-round");
+				await rejects(() => api.back({ state: back.state }), isCode("NO_PREVIOUS_STEP"));
+			});
+		});
+
+		describe("sign-up", () => {
+			it("should take back a value that waits for its validation", async () => {
+				const started = await api.signUp();
+				const collected = await api.submitPrompt({ name: "email", value: "ada@example.com", state: started.state });
+				deepEqual(promptType(collected), "otp");
+				const back = await api.back({ state: (collected as AuthDanceResponseState).state });
+				deepEqual(promptType(back), "email");
+				// The address is gone, so the step collects another one.
+				const other = await api.submitPrompt({ name: "email", value: "grace@example.com", state: back.state });
+				deepEqual(promptType(other), "otp");
+				await rejects(() => api.back({ state: back.state }), isCode("NO_PREVIOUS_STEP"));
+			});
+
+			it("should take a validated step back to its validation", async () => {
+				const started = await api.signUp();
+				const collected = await api.submitPrompt({ name: "email", value: "ada@example.com", state: started.state });
+				ok("state" in collected);
+				const proven = await api.submitPrompt({ name: "email", value: await send(collected.state), state: collected.state });
+				deepEqual(promptType(proven), "password");
+				const back = await api.back({ state: (proven as AuthDanceResponseState).state });
+				deepEqual(promptType(back), "otp");
+				const again = await api.submitPrompt({ name: "email", value: await send(back.state), state: back.state });
+				deepEqual(promptType(again), "password");
+				const done = await api.submitPrompt({ name: "password", value: "bar", state: (again as AuthDanceResponseState).state });
+				ok("tokens" in done);
+				const identity = await storage.getIdentity(done.identity.id);
+				ok(identity?.components.filter((c) => c.kind !== "channel").every((c) => c.confirmed));
+			});
+
+			it("should take back a step with no validation", async () => {
+				build({ choreography: sequence("email", "password", "extra") });
+				const started = await api.signUp();
+				const collected = await api.submitPrompt({ name: "email", value: "ada@example.com", state: started.state });
+				ok("state" in collected);
+				const proven = await api.submitPrompt({ name: "email", value: await send(collected.state), state: collected.state });
+				ok("state" in proven);
+				const past = await api.submitPrompt({ name: "password", value: "bar", state: proven.state });
+				deepEqual(promptType(past), "extra");
+				const back = await api.back({ state: (past as AuthDanceResponseState).state });
+				deepEqual(promptType(back), "password");
+				// The password is gone, so the step takes another one.
+				const again = await api.submitPrompt({ name: "password", value: "baz", state: back.state });
+				deepEqual(promptType(again), "extra");
+			});
+		});
+
+		describe("management", () => {
+			it("should take an enroll back to the prompt that collected the value", async () => {
+				const { tokens } = await signInAsJohnDoe(api);
+				const started = await api.enroll({ name: "email2", access_token: tokens.access_token });
+				await rejects(() => api.back({ state: started.state }), isCode("NO_PREVIOUS_STEP"));
+				const collected = await api.submitPrompt({ name: "email2", value: "john.doe2@example.com", state: started.state });
+				ok("state" in collected);
+				const back = await api.back({ state: collected.state });
+				deepEqual(back.prompt.kind === "input" && back.prompt.name, "email2");
+				ok("state" in (await api.submitPrompt({ name: "email2", value: "john.other@example.com", state: back.state })));
+			});
+
+			it("should take a rotate back through both of its rounds", async () => {
+				const { tokens } = await signInAsJohnDoe(api);
+				const started = await api.rotate({ name: "email", access_token: tokens.access_token });
+				deepEqual(started.prompt.kind === "input" && started.prompt.type, "otp");
+				await rejects(() => api.back({ state: started.state }), isCode("NO_PREVIOUS_STEP"));
+				const proven = await api.submitPrompt({ name: "email", value: await send(started.state), state: started.state });
+				deepEqual(promptType(proven), "email");
+				const collected = await api.submitPrompt({
+					name: "email",
+					value: "john.new@example.com",
+					state: (proven as AuthDanceResponseState).state,
+				});
+				deepEqual(promptType(collected), "otp");
+				const toCollection = await api.back({ state: (collected as AuthDanceResponseState).state });
+				deepEqual(promptType(toCollection), "email");
+				const toProof = await api.back({ state: toCollection.state });
+				deepEqual(promptType(toProof), "otp");
+			});
+
+			it("should take a subscribe back to the prompt of the recipient", async () => {
+				const { tokens } = await signInAsJohnDoe(api);
+				const started = await api.subscribe({ name: "sms", access_token: tokens.access_token });
+				const collected = await api.submitPrompt({ name: "sms", value: "5551234567", state: started.state });
+				deepEqual(promptType(collected), "otp");
+				const back = await api.back({ state: (collected as AuthDanceResponseState).state });
+				deepEqual(promptType(back), "phone");
+				await rejects(() => api.back({ state: back.state }), isCode("NO_PREVIOUS_STEP"));
+			});
+
+			it("should refuse to go back from a confirmation", async () => {
+				const { tokens } = await signInAsJohnDoe(api);
+				const started = await api.delete({ access_token: tokens.access_token });
+				await rejects(() => api.back({ state: started.state }), isCode("NO_PREVIOUS_STEP"));
+			});
+		});
+
+		describe("recover", () => {
+			it("should take back the address, then the proof of the address", async () => {
+				const started = await api.recover({ name: "password" });
+				const identified = await api.submitPrompt({ name: "email", value: "john.doe@example.com", state: started.state });
+				deepEqual(promptType(identified), "otp");
+				const toAddress = await api.back({ state: (identified as AuthDanceResponseState).state });
+				deepEqual(promptType(toAddress), "email");
+				await rejects(() => api.back({ state: toAddress.state }), isCode("NO_PREVIOUS_STEP"));
+
+				const again = await api.submitPrompt({ name: "email", value: "john.doe@example.com", state: toAddress.state });
+				ok("state" in again);
+				const verified = await api.submitPrompt({ name: "email", value: await send(again.state), state: again.state });
+				deepEqual(promptType(verified), "password");
+				const toProof = await api.back({ state: (verified as AuthDanceResponseState).state });
+				deepEqual(promptType(toProof), "otp");
+				const reverified = await api.submitPrompt({ name: "email", value: await send(toProof.state), state: toProof.state });
+				deepEqual(promptType(reverified), "password");
+				const done = await api.submitPrompt({ name: "password", value: "bar", state: (reverified as AuthDanceResponseState).state });
+				ok("success" in done);
+			});
+		});
+	});
+
+	describe("state store", () => {
+		let states: MemoryStateProvider;
+
+		// What the JWE carries. Only the server can read it: the state is encrypted.
+		async function payloadOf(state: string): Promise<Record<string, unknown>> {
+			return (await jwtDecrypt(state, decodeBase64Url(apiOptions.secret))).payload;
+		}
+
+		beforeEach(() => {
+			states = new MemoryStateProvider();
+			storage = new AuthDanceStorage({
+				identity: new MemoryIdentityProvider(),
+				kv: new MemoryKvProvider(),
+				rate_limiter: new MemoryRateLimiterProvider(),
+				state: states,
+			});
+			api = new AuthDanceApi({ ...apiOptions, storage });
+		});
+
+		it("should keep the state in the store, under one id for the whole dance", async () => {
+			await johnDoe();
+			const started = await api.signIn();
+			const first = await payloadOf(started.state);
+			ok(typeof first.ref === "string");
+			deepEqual(first.state, undefined);
+			deepEqual((await states.get(first.ref))?.state.kind, "sign-in");
+
+			const next = await api.submitPrompt({ name: "email", value: "john.doe@example.com", state: started.state });
+			ok("state" in next);
+			deepEqual((await payloadOf(next.state)).ref, first.ref);
+			const record = await states.get(first.ref);
+			deepEqual(record?.state.kind === "sign-in" && record.state.path, ["email"]);
+
+			// An earlier JWE of the dance reads the current state: the first JWE answers the password step.
+			const done = await api.submitPrompt({ name: "password", value: "foo", state: started.state });
+			ok("tokens" in done);
+			deepEqual(states.size, 0);
+			await rejects(() => api.submitPrompt({ name: "password", value: "foo", state: next.state }), isCode("INVALID_STATE"));
+		});
+
+		it("should write a step back to the store", async () => {
+			await johnDoe();
+			const started = await api.signIn();
+			const next = await api.submitPrompt({ name: "email", value: "john.doe@example.com", state: started.state });
+			ok("state" in next);
+			const back = await api.back({ state: next.state });
+			deepEqual(promptType(back), "email");
+			const ref = (await payloadOf(back.state)).ref;
+			ok(typeof ref === "string");
+			const record = await states.get(ref);
+			deepEqual(record?.state.kind === "sign-in" && record.state.path, []);
+			// The JWE of the later step reads the state the back wrote.
+			const again = await api.submitPrompt({ name: "email", value: "john.doe@example.com", state: next.state });
+			deepEqual(promptType(again), "password");
+		});
+
+		it("should refuse a JWE that carries the whole state", async () => {
+			const stateless = new AuthDanceApi(apiOptions);
+			const started = await stateless.signIn();
+			await rejects(
+				() => api.submitPrompt({ name: "email", value: "john.doe@example.com", state: started.state }),
+				isCode("INVALID_STATE"),
+			);
+			// The other way round too: without a store, a JWE that names a record is no state.
+			const stored = await api.signIn();
+			await rejects(() => stateless.back({ state: stored.state }), isCode("INVALID_STATE"));
+		});
+
+		it("should refuse a record the store no longer holds", async () => {
+			const started = await api.signIn();
+			const ref = (await payloadOf(started.state)).ref;
+			ok(typeof ref === "string");
+			await states.delete(ref);
+			await rejects(
+				() => api.submitPrompt({ name: "email", value: "john.doe@example.com", state: started.state }),
+				isCode("INVALID_STATE"),
+			);
 		});
 	});
 });

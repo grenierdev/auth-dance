@@ -112,6 +112,7 @@ The constructor raises `TypeError` for a refused key, a bad issuer or a scope na
 | `delete({ access_token })`               | Starts the deletion of the identity, behind a confirmation. |
 | `submitPrompt({ name, value, state, address?, userAgent? })` | Answers the current prompt of any flow. Returns the next state and prompt, the tokens of a completed sign-in or sign-up, or `{ success: true }`. The session records `address` and `userAgent`. |
 | `sendPrompt({ name, locale, state })`    | Delivers the current prompt or validation over its channel. Returns `{ success: true }`. |
+| `back({ state })`                        | Takes the flow back one step, the way each flow took it forward, and returns the state and the prompt of that step. Throws `NoPreviousStepError` on the first prompt and in a flow that is one confirmation. |
 
 ### Tokens and sessions
 
@@ -179,10 +180,10 @@ The library calls a hook after the write and awaits it. A hook that rejects neve
 ## AuthDanceStorage
 
 ```ts
-new AuthDanceStorage({ identity, kv, rate_limiter });
+new AuthDanceStorage({ identity, kv, rate_limiter, state });
 ```
 
-The three adapters are `AuthDanceIdentityProvider`, `AuthDanceKvProvider` and `AuthDanceRateLimiterProvider`. See [Providers](/docs/reference/providers) for the interfaces and the shipped adapters.
+The three adapters are `AuthDanceIdentityProvider`, `AuthDanceKvProvider` and `AuthDanceRateLimiterProvider`. `state`, an `AuthDanceStateProvider`, is optional: with it, the server keeps the in-progress dances. See [Providers](/docs/reference/providers) for the interfaces and the shipped adapters.
 
 | Method                                        | Description |
 | --------------------------------------------- | ----------- |
@@ -195,6 +196,8 @@ The three adapters are `AuthDanceIdentityProvider`, `AuthDanceKvProvider` and `A
 | `createSession(options)`                      | Creates a session with a fresh `ses_` id, under `session/<id>` and `sessions/<identityId>/<id>`. |
 | `getSession(id)`, `deleteSession(id)`, `listSession(identityId)` | Read, delete and list sessions. |
 | `getKv`, `setKv`, `listKv`, `unsetKv`         | Raw key-value access. |
+| `hasStateStore`                               | Whether the storage holds a `state` adapter. |
+| `createState`, `getState`, `setState`, `deleteState` | Access to the records of the state store. Each one throws `TypeError` when the storage has no `state` adapter. |
 | `consumeRateLimit(key, limit, window)`        | Counts one hit of a bucket. |
 
 ## Channels and messages

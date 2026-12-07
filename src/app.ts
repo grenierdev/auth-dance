@@ -186,7 +186,7 @@ export interface AuthDanceAppOptions {
 /**
  * Builds the Hono app that serves AuthDance over HTTP.
  *
- * `options.basePath` prefixes all 16 routes. `GET /.well-known/jwks.json` serves `api.jwks()`, the public keys that
+ * `options.basePath` prefixes all 17 routes. `GET /.well-known/jwks.json` serves `api.jwks()`, the public keys that
  * verify the tokens. Every other route is a POST. Each handler calls the matching `AuthDanceApi` method on
  * `c.env.api`. The nine routes that act on an already authenticated identity take the access token from the
  * `Authorization: Bearer` header.
@@ -576,6 +576,25 @@ export function createAuthDanceApp(options?: AuthDanceAppOptions): AuthDanceApp 
 			const { name, value, state } = c.req.valid("json");
 			return c.json(await c.env.api.submitPrompt({ name, value, state, ...callerOf(c) }));
 		},
+	);
+
+	app.post(
+		"/back",
+		describeRoute({
+			summary: "Go back one step",
+			description:
+				"Takes the flow back one step, the way each flow took it forward, and returns the prompt of that step again. A round in progress of a step goes back to the first prompt of that step. A value waiting for its validation goes back to the prompt that collected it. A sign-in step goes off the path, with the steps the library skipped after it and the identity it resolved. Refused with NO_PREVIOUS_STEP on the first prompt, and for a flow that is one confirmation.",
+			tags: ["Auth"],
+			responses: {
+				200: {
+					description: "The prompt of the step before",
+					content: { "application/json": { schema: resolver(StateResponse) } },
+				},
+				...withErrorResponses(),
+			},
+		}),
+		validator("json", v.object({ state: v.string() }), badRequest),
+		async (c) => c.json(await c.env.api.back({ state: c.req.valid("json").state })),
 	);
 
 	return app;

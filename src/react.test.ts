@@ -217,7 +217,7 @@ describe("React", () => {
 		await answer("email", "john.doe@example.com");
 		await waitFor(() => ok(screen.queryByTestId("prompt-password")));
 
-		await gesture(() => fireEvent.click(screen.getByTestId("prev")));
+		await gesture(() => fireEvent.click(screen.getByTestId("back")));
 		await waitFor(() => ok(screen.queryByTestId("prompt-email")));
 	});
 
@@ -352,7 +352,7 @@ function Steps({ flow }: { flow: AuthDanceFlowHandle }): ReactNode {
 			prompts: { email: input, password: input, otp: input, confirmation: confirmation },
 			fallback: (prompt) => h("p", { "data-testid": "fallback" }, prompt ? prompt.kind : "over"),
 		}),
-		h("button", { key: "prev", type: "button", "data-testid": "prev", onClick: () => void flow.prev() }, "back"),
+		h("button", { key: "back", type: "button", "data-testid": "back", onClick: () => void flow.back() }, "back"),
 		h("button", { key: "clear", type: "button", "data-testid": "clear-error", onClick: () => flow.clearError() }, "clear"),
 	);
 }

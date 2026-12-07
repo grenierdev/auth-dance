@@ -1,13 +1,14 @@
 import { deepEqual } from "node:assert";
 import { describe, it } from "vitest";
 import { testOauth2Client } from "../fixtures.test.ts";
-import { testIdentityProvider, testKvProvider, testOauth2ClientProvider } from "../provider.test.ts";
-import { MemoryIdentityProvider, MemoryKvProvider, MemoryOauth2ClientProvider } from "./memory.ts";
+import { testIdentityProvider, testKvProvider, testOauth2ClientProvider, testStateProvider } from "../provider.test.ts";
+import { MemoryIdentityProvider, MemoryKvProvider, MemoryOauth2ClientProvider, MemoryStateProvider } from "./memory.ts";
 
 describe("Memory provider", () => {
 	testIdentityProvider(() => new MemoryIdentityProvider());
 	testKvProvider(() => new MemoryKvProvider());
 	testOauth2ClientProvider(() => new MemoryOauth2ClientProvider());
+	testStateProvider(() => new MemoryStateProvider());
 
 	it("should hold the clients it was seeded with", async () => {
 		const seed = testOauth2Client({ client_id: "cli_web" });

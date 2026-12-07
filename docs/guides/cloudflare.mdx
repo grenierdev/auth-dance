@@ -11,10 +11,11 @@ The core uses web APIs, so it runs on Cloudflare Workers. `auth-dance/providers/
 | Identities   | `CloudflareD1IdentityProvider`     | A D1 database                   |
 | Key-value    | `CloudflareKvKvProvider`           | A Workers KV namespace          |
 | Rate limits  | `CloudflareRateLimiterProvider`    | A Durable Object namespace of `RateLimiterDurableObject` |
+| State store (optional) | `CloudflareKvStateProvider` | The same Workers KV namespace |
 | OAuth 2.0 clients | `CloudflareD1Oauth2ClientProvider` | The same D1 database        |
 | Email        | `CloudflareSendMailAuthDanceChannel` | A send-email binding          |
 
-`createAuthDanceCloudflareStorage(kv, d1, durableObjectNamespace)` builds the `AuthDanceStorage` from the first three.
+`createAuthDanceCloudflareStorage(kv, d1, durableObjectNamespace)` builds the `AuthDanceStorage` from the first three. Pass `{ state: true }` as a fourth argument to also keep the in-progress dances in KV. KV is eventually consistent, so an earlier step can still work for about 60 seconds. See [Providers](/docs/reference/providers).
 
 > **Note:** `auth-dance/providers/cloudflare` imports `cloudflare:workers`. Import it only in code that runs on Workers.
 

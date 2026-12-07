@@ -75,6 +75,14 @@ export class InvalidStateForFlowError extends AuthDanceError {
 	readonly code: "INVALID_STATE_FOR_FLOW" = "INVALID_STATE_FOR_FLOW";
 }
 /**
+ * `back` found no step to go back to. The flow is on its first prompt, or the flow is one confirmation: unenroll,
+ * unsubscribe or delete.
+ */
+export class NoPreviousStepError extends AuthDanceError {
+	/** The app layer answers HTTP 500 with `{"error":"NO_PREVIOUS_STEP"}`. */
+	readonly code: "NO_PREVIOUS_STEP" = "NO_PREVIOUS_STEP";
+}
+/**
  * The sign-in of the session is older than the elevated window a sensitive action requires. A refresh carries
  * `auth_time` forward unchanged, so a refresh cannot re-open the window.
  */
@@ -297,6 +305,7 @@ export const Errors = {
 	INVALID_STATE_FOR_FLOW: InvalidStateForFlowError,
 	INVALID_STATE: InvalidStateError,
 	INVALID_VALIDATION_VALUE: InvalidValidationValueError,
+	NO_PREVIOUS_STEP: NoPreviousStepError,
 	RATE_LIMITED: RateLimitedError,
 	RECOVERY_NOT_IDENTIFIED: RecoveryNotIdentifiedError,
 	SESSION_NOT_FOUND: SessionNotFoundError,

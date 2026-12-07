@@ -22,7 +22,7 @@
 
 import { decodeJwt } from "jose/jwt/decode";
 import { type GenericSchema, parse } from "valibot";
-import { type AuthDanceError, Errors, RateLimitedError } from "./error.ts";
+import { type AuthDanceError, Errors, NoPreviousStepError, RateLimitedError } from "./error.ts";
 import type { AuthDanceIdentityComponentPublic } from "./identity.ts";
 import type { AuthDancePrompt, AuthDancePromptInput } from "./prompt.ts";
 import {
@@ -607,6 +607,20 @@ export class AuthDanceClient {
 	}
 
 	/**
+	 * Takes a flow back one step, and returns the prompt of that step again. {@link AuthDanceClientChoreography.back}
+	 * calls it for you, and it holds the state.
+	 *
+	 * @param options `state` is the opaque string the previous call returned. `signal` drops the call.
+	 * @returns The state and the prompt of the step before.
+	 * @throws NoPreviousStepError when the flow is on its first prompt, or the flow is one confirmation.
+	 */
+	async back(options: { state: string; signal?: AbortSignal }): Promise<AuthDanceClientChoreographyStep> {
+		const body = await this.request("/back", { body: { state: options.state }, signal: options.signal });
+		const result = parseBody(AuthDanceResponseState, body);
+		return { state: result.state, prompt: result.prompt, expireAt: result.expireAt.toISOString() };
+	}
+
+	/**
 	 * Delivers the current prompt of a flow over its channel, a one-time code for example.
 	 * {@link AuthDanceClientChoreography.sendPrompt} calls it for you, and it holds the state and the name of the step.
 	 *
@@ -972,21 +986,38 @@ export class AuthDanceClientChoreography implements Disposable {
 	}
 
 	/**
-	 * Goes back one step. The library keeps nothing between two calls, so the state of the previous step is still the
-	 * state of that step. It does nothing on the first step.
+	 * Goes back one step. It calls the `/back` route, and the library takes back what the last answer did: the value
+	 * it collected, the step it added to the path, or the round in progress of the step. It does nothing on the first
+	 * step, and nothing once the flow is over.
 	 *
-	 * A step that already collected a value answers `COMPONENT_ALREADY_COLLECTED` when the owner answers it a second
-	 * time. Use {@link restart} to take the flow from the top.
+	 * Use {@link restart} to take the flow from the top.
+	 *
+	 * @param signal Drops the call.
 	 */
-	async prev(): Promise<void> {
-		if (this.#steps.length > 1 && !this.#done) {
-			this.#steps = this.#steps.slice(0, -1);
-			this.#trail = this.#trail.slice(0, -1);
-			this.#selected = undefined;
-			this.#arm();
+	async back(signal?: AbortSignal): Promise<void> {
+		if (this.#steps.length <= 1 || this.#done) {
+			return;
+		}
+		let step: AuthDanceClientChoreographyStep;
+		try {
+			step = await this.#client.back({ state: this.state!, signal });
+		} catch (error) {
+			if (!(error instanceof NoPreviousStepError)) {
+				throw error;
+			}
+			// The library went back to the first prompt of a step of more than one round, and that step was the first.
+			this.#steps = this.#steps.slice(-1);
+			this.#trail = [];
 			await this.#save();
 			this.#listeners.emit(this);
+			return;
 		}
+		this.#steps = [...this.#steps.slice(0, -2), step];
+		this.#trail = this.#trail.slice(0, -1);
+		this.#selected = undefined;
+		this.#arm();
+		await this.#save();
+		this.#listeners.emit(this);
 	}
 
 	/**
@@ -1007,7 +1038,8 @@ export class AuthDanceClientChoreography implements Disposable {
 	}
 
 	/**
-	 * Drops the flow. It calls no route: the library keeps nothing, so the state simply expires.
+	 * Drops the flow. It calls no route: the state expires at `expireAt`, and a state store on the server can drop its
+	 * record from then on.
 	 */
 	async abandon(): Promise<void> {
 		this.#steps = [];
