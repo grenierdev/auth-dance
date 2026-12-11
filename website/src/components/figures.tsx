@@ -19,7 +19,12 @@ function Node({ x, y, w, label, accent }: { x: number; y: number; w: number; lab
 
 export function FigureDeclare() {
 	return (
-		<svg viewBox="0 0 280 180" className="h-auto w-full" role="img" aria-label="The choreography as a tree: a choice between a sequence of email and password, and passkey">
+		<svg
+			viewBox="0 0 280 180"
+			className="h-auto w-full"
+			role="img"
+			aria-label="The choreography as a tree: a choice between a sequence of email and password, and passkey"
+		>
 			<g className="stroke-(--line-strong)" fill="none">
 				<path d="M140 42 V60 H80 V78 M140 60 H210 V78" />
 				<path d="M80 100 V114 H48 V128 M80 114 H112 V128" />
@@ -36,7 +41,12 @@ export function FigureDeclare() {
 export function FigureDerive() {
 	const flows = ["sign-in", "sign-up", "enroll", "rotate", "recover", "delete"];
 	return (
-		<svg viewBox="0 0 280 180" className="h-auto w-full" role="img" aria-label="One tree on the left, six flows fanning out of it on the right">
+		<svg
+			viewBox="0 0 280 180"
+			className="h-auto w-full"
+			role="img"
+			aria-label="One tree on the left, six flows fanning out of it on the right"
+		>
 			<g className="stroke-(--line-strong)" fill="none">
 				{flows.map((f, i) => {
 					const y = 24 + i * 27;
@@ -53,7 +63,12 @@ export function FigureDerive() {
 
 export function FigureRecover() {
 	return (
-		<svg viewBox="0 0 280 180" className="h-auto w-full" role="img" aria-label="A sign-in path through email and password, and the recovery that goes around the lost password with a one-time code">
+		<svg
+			viewBox="0 0 280 180"
+			className="h-auto w-full"
+			role="img"
+			aria-label="A sign-in path through email and password, and the recovery that goes around the lost password with a one-time code"
+		>
 			<g fill="none">
 				<path d="M62 64 H80" className="stroke-(--line-strong)" />
 				<path d="M144 64 H160" className="stroke-(--line-strong)" strokeDasharray="3 3" />

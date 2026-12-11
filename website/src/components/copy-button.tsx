@@ -1,7 +1,15 @@
 import { CheckIcon, CopyIcon } from "lucide-react";
 import { useState } from "react";
 
-export function CopyButton({ text, label = "Copy", className = "" }: { text: string | (() => string); label?: string; className?: string }) {
+export function CopyButton({
+	text,
+	label = "Copy",
+	className = "",
+}: {
+	text: string | (() => string);
+	label?: string;
+	className?: string;
+}) {
 	const [done, setDone] = useState(false);
 	async function copy() {
 		try {
@@ -44,7 +52,10 @@ export function InstallCommand() {
 				<span className="text-accent-text select-none">$ </span>
 				{cmd}
 			</span>
-			<span className={`flex items-center gap-1.5 text-xs transition-colors ${copied ? "text-accent-text" : "text-faint group-hover:text-fg"}`} aria-live="polite">
+			<span
+				className={`flex items-center gap-1.5 text-xs transition-colors ${copied ? "text-accent-text" : "text-faint group-hover:text-fg"}`}
+				aria-live="polite"
+			>
 				{copied ? <CheckIcon className="size-3.5" strokeWidth={2} /> : <CopyIcon className="size-3.5" strokeWidth={1.5} />}
 				<span className="hidden sm:inline">{copied ? "Copied" : "Copy"}</span>
 			</span>

@@ -285,7 +285,7 @@
 	font-size: 0.8125rem;
 	line-height: 1.7;
 	tab-size: 2;
-	background: transparent !important;
+	background: transparent;
 }
 .shiki,
 .shiki span {
@@ -295,7 +295,6 @@
 .dark .shiki span {
 	color: var(--shiki-dark);
 }
-
 
 /* The Stage's live light. */
 .live {
@@ -382,7 +381,7 @@
 	*,
 	*::before,
 	*::after {
-		animation-duration: 0.01ms !important;
-		transition-duration: 0.01ms !important;
+		animation-duration: 0.01ms;
+		transition-duration: 0.01ms;
 	}
 }

@@ -1,17 +1,17 @@
 import { defineCollection, defineConfig } from "@content-collections/core";
 import { compileMDX } from "@content-collections/mdx";
 import rehypeShiki from "@shikijs/rehype";
-import { codeToHtml } from "shiki";
 import GithubSlugger from "github-slugger";
 import rehypeAutolinkHeadings from "rehype-autolink-headings";
 import rehypeSlug from "rehype-slug";
 import remarkGfm from "remark-gfm";
+import { codeToHtml } from "shiki";
 import { z } from "zod";
-
 
 /** Monochrome syntax themes from the site tokens: no accent hue, emphasis by contrast only. */
 function monoTheme(type: "light" | "dark") {
-	const [fg, muted, faint, str] = type === "light" ? ["#0a0a0a", "#5c5c63", "#6b6b73", "#3f3f46"] : ["#f4f4f5", "#a1a1aa", "#8a8a93", "#d4d4d8"];
+	const [fg, muted, faint, str] =
+		type === "light" ? ["#0a0a0a", "#5c5c63", "#6b6b73", "#3f3f46"] : ["#f4f4f5", "#a1a1aa", "#8a8a93", "#d4d4d8"];
 	return {
 		name: `auth-dance-${type}`,
 		type,
@@ -42,7 +42,10 @@ function headings(markdown: string) {
 		if (fence) continue;
 		const m = /^(#{2,3})\s+(.+?)\s*#*\s*$/.exec(line);
 		if (!m) continue;
-		const text = m[2].replace(/`([^`]+)`/g, "$1").replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/[*_]/g, "");
+		const text = m[2]
+			.replace(/`([^`]+)`/g, "$1")
+			.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+			.replace(/[*_]/g, "");
 		out.push({ depth: m[1].length as 2 | 3, text, id: slugger.slug(text) });
 	}
 	return out;

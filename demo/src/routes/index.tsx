@@ -63,7 +63,10 @@ function Tile({ to, icon, title, children }: { to: string; icon: ReactNode; titl
 			</span>
 			<p className="flex items-center gap-1.5 text-[15px] font-medium">
 				{title}
-				<ArrowRightIcon className="size-3.5 text-muted-foreground opacity-0 transition-[opacity,transform] duration-300 ease-(--ease-out-expo) group-hover:translate-x-0.5 group-hover:opacity-100" strokeWidth={1.75} />
+				<ArrowRightIcon
+					className="size-3.5 text-muted-foreground opacity-0 transition-[opacity,transform] duration-300 ease-(--ease-out-expo) group-hover:translate-x-0.5 group-hover:opacity-100"
+					strokeWidth={1.75}
+				/>
 			</p>
 			<p className="text-[13.5px] leading-relaxed text-muted-foreground">{children}</p>
 		</Link>

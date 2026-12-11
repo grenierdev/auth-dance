@@ -7,7 +7,8 @@ import { themeScript } from "@/components/theme-toggle";
 import appCss from "@/styles/app.css?url";
 
 const title = "Auth Dance — one choreography, every authentication flow";
-const description = "Auth Dance is an authentication library for TypeScript. Declare the steps once; sign-in, sign-up, enrollment and recovery follow.";
+const description =
+	"Auth Dance is an authentication library for TypeScript. Declare the steps once; sign-in, sign-up, enrollment and recovery follow.";
 
 /** Crawlers need an absolute URL. The demo at demo.auth.dance links the same card. */
 const OG_IMAGE = "https://auth.dance/og.png";

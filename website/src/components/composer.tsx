@@ -35,18 +35,25 @@ export function Composer() {
 				<span className="text-faint">/</span>
 				<span className="font-mono text-xs">server.ts</span>
 			</WindowBar>
-			<div className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-3 sm:px-5" role="group" aria-label="Steps of the choreography">
+			{/* `min-w-0`: a fieldset is as wide as its content by default, so the toggles would not wrap. */}
+			<fieldset
+				className="flex min-w-0 flex-wrap items-center gap-2 border-b border-line px-4 py-3 sm:px-5"
+				aria-label="Steps of the choreography"
+			>
 				<StepToggle name="email" pressed disabled hint="the identification, the step that names the owner" />
 				{COMPOSABLE.map((s) => (
 					<StepToggle key={s} name={s} pressed={steps.includes(s)} onClick={() => toggle(s)} hint={HINT[s]} />
 				))}
 				<span className="px-1 text-xs text-faint">or</span>
 				<StepToggle name="passkey" pressed={passkey} onClick={() => toggle("passkey")} hint={HINT.passkey} />
-			</div>
+			</fieldset>
 
 			<div className="border-b border-line bg-bg/40 px-4 py-4 sm:px-5">
 				<p className="mb-2 text-xs text-faint">Choreography</p>
-				<code key={preset.code} className="code-in block min-h-[2lh] font-mono text-[13px] leading-relaxed break-words sm:min-h-0 sm:text-sm">
+				<code
+					key={preset.code}
+					className="code-in block min-h-[2lh] font-mono text-[13px] leading-relaxed break-words sm:min-h-0 sm:text-sm"
+				>
 					<Tokens code={preset.code} fresh={fresh} />
 				</code>
 			</div>
@@ -71,12 +78,21 @@ export function Composer() {
 								</div>
 								<div className="flex flex-wrap items-center gap-x-3 gap-y-2">
 									{f.paths.length === 0 ? (
-										<p className="text-xs leading-relaxed text-muted">Not recoverable. The owner signs in another way and enrolls it again.</p>
+										<p className="text-xs leading-relaxed text-muted">
+											Not recoverable. The owner signs in another way and enrolls it again.
+										</p>
 									) : (
 										f.paths.map((p, i) => (
 											<Fragment key={p.join()}>
 												{i > 0 && <span className="text-xs text-faint">or</span>}
-												<Path steps={p} labels={f.labels} state="done" beatStep={-1} fresh={fresh} outcome={i === f.paths.length - 1 ? f.outcome : undefined} />
+												<Path
+													steps={p}
+													labels={f.labels}
+													state="done"
+													beatStep={-1}
+													fresh={fresh}
+													outcome={i === f.paths.length - 1 ? f.outcome : undefined}
+												/>
 											</Fragment>
 										))
 									)}
@@ -105,7 +121,19 @@ export function Composer() {
 	);
 }
 
-function StepToggle({ name, pressed, disabled, onClick, hint }: { name: string; pressed: boolean; disabled?: boolean; onClick?: () => void; hint: string }) {
+function StepToggle({
+	name,
+	pressed,
+	disabled,
+	onClick,
+	hint,
+}: {
+	name: string;
+	pressed: boolean;
+	disabled?: boolean;
+	onClick?: () => void;
+	hint: string;
+}) {
 	return (
 		<button
 			type="button"
@@ -121,7 +149,10 @@ function StepToggle({ name, pressed, disabled, onClick, hint }: { name: string; 
 					: "border-dashed border-line-strong text-faint hover:border-muted hover:text-fg"
 			}`}
 		>
-			<span aria-hidden="true" className={`grid size-3 place-items-center rounded-[3px] border text-[9px] leading-none transition-colors ${pressed ? (disabled ? "border-muted bg-muted" : "border-accent bg-accent") : "border-line-strong"}`}>
+			<span
+				aria-hidden="true"
+				className={`grid size-3 place-items-center rounded-[3px] border text-[9px] leading-none transition-colors ${pressed ? (disabled ? "border-muted bg-muted" : "border-accent bg-accent") : "border-line-strong"}`}
+			>
 				{pressed && <span className={`size-1 rounded-[1px] ${disabled ? "bg-bg" : "bg-accent-fg"}`} />}
 			</span>
 			{name}
@@ -135,8 +166,13 @@ function Tokens({ code, fresh }: { code: string; fresh?: string }) {
 		<>
 			{code.split(/("[^"]+")/).map((part, i) => {
 				const name = /^"(.+)"$/.exec(part)?.[1];
-				// biome-ignore lint/suspicious/noArrayIndexKey: a static split of one line
-				if (!name) return <span key={i} className="text-muted">{part}</span>;
+				if (!name)
+					return (
+						// biome-ignore lint/suspicious/noArrayIndexKey: a static split of one line
+						<span key={i} className="text-muted">
+							{part}
+						</span>
+					);
 				return (
 					// biome-ignore lint/suspicious/noArrayIndexKey: a static split of one line
 					<span key={i} className={`text-fg ${name === fresh ? "token-in" : ""}`}>

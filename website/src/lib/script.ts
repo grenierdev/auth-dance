@@ -59,8 +59,20 @@ export function script(flow: Flow, pathIndex: number): ConsoleEvent[] {
 
 	prompts.forEach((p, i) => {
 		out.push({ kind: "prompt", step: p.step, type: p.type, sendable: p.sendable, choice: i === 0 ? choice : undefined });
-		if (p.sendable) out.push({ kind: "request", route: "/send-prompt", body: `{ "name": "${p.name}", "state": ${STATE} }`, response: '{ "success": true }', ms: ms() });
-		const v = p.type === "otp" && p.step.endsWith("code") ? { value: "735102" } : p.step.startsWith("new ") ? { value: "a-new-secret", secret: true } : VALUE[p.name] ?? { value: "…" };
+		if (p.sendable)
+			out.push({
+				kind: "request",
+				route: "/send-prompt",
+				body: `{ "name": "${p.name}", "state": ${STATE} }`,
+				response: '{ "success": true }',
+				ms: ms(),
+			});
+		const v =
+			p.type === "otp" && p.step.endsWith("code")
+				? { value: "735102" }
+				: p.step.startsWith("new ")
+					? { value: "a-new-secret", secret: true }
+					: (VALUE[p.name] ?? { value: "…" });
 		out.push({ kind: "answer", step: p.step, ...v });
 		const next = prompts[i + 1];
 		const last = !next;

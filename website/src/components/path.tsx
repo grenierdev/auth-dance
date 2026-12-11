@@ -11,6 +11,7 @@ export function Path({
 	outcome,
 	trace,
 	onTrace,
+	// biome-ignore lint/correctness/noUnusedFunctionParameters: the composer passes it, and the entrance of the step is not wired yet
 	fresh,
 }: {
 	steps: string[];
@@ -27,7 +28,9 @@ export function Path({
 }) {
 	const landed = outcome !== undefined && (state === "done" || (state === "performing" && beatStep >= steps.length));
 	return (
-		<span className={`flex flex-wrap items-center gap-y-2 transition-opacity duration-300 ${state === "ghost" ? "opacity-35" : "opacity-100"}`}>
+		<span
+			className={`flex flex-wrap items-center gap-y-2 transition-opacity duration-300 ${state === "ghost" ? "opacity-35" : "opacity-100"}`}
+		>
 			{steps.map((s, si) => {
 				const isActive = state === "performing" && si === beatStep;
 				const isDone = state === "done" || (state === "performing" && si < beatStep);
@@ -49,6 +52,7 @@ export function Path({
 								className={`h-px w-3 transition-colors duration-300 sm:w-4 ${isActive ? "bg-accent" : isDone ? "bg-muted" : "bg-line-strong"}`}
 							/>
 						)}
+						{/* biome-ignore lint/a11y/noStaticElementInteractions: the hover only lights the chips of the same name, it starts no action */}
 						<span
 							onMouseEnter={onTrace ? () => onTrace(s) : undefined}
 							onMouseLeave={onTrace ? () => onTrace(undefined) : undefined}
@@ -71,4 +75,3 @@ export function Path({
 		</span>
 	);
 }
-

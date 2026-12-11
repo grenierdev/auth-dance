@@ -1,4 +1,4 @@
-import { CheckIcon, CornerDownLeftIcon, KeyRoundIcon, MailIcon, SendIcon, SplitIcon, FingerprintIcon } from "lucide-react";
+import { CheckIcon, CornerDownLeftIcon, FingerprintIcon, KeyRoundIcon, MailIcon, SendIcon, SplitIcon } from "lucide-react";
 import { type CSSProperties, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { deriveFlows, PRESETS } from "@/lib/derive";
 import { type ConsoleEvent, script } from "@/lib/script";
@@ -138,7 +138,9 @@ export function DanceConsole() {
 					<WindowBar>
 						<span className="text-fg">{flow.label}</span>
 						<span className="text-faint">/</span>
-						<span className="truncate text-xs">Path {run.pi + 1} of {flow.paths.length}</span>
+						<span className="truncate text-xs">
+							Path {run.pi + 1} of {flow.paths.length}
+						</span>
 						<span className="ml-auto flex items-center gap-1.5 text-xs">
 							<span aria-hidden="true" className={`size-1.5 rounded-full ${still ? "bg-line-strong" : "live bg-accent"}`} />
 							{reduced ? "static" : still ? "paused" : "live"}
@@ -175,7 +177,11 @@ export function DanceConsole() {
 					{/* Below lg the request log folds into a strip under the loop: the last two requests. */}
 					<ol className="border-t border-line lg:hidden">
 						{requests.slice(-2).map((r, i) => (
-							<li key={`${pos.run}-${requests.length - 2 + i}`} className="row-in flex items-center gap-2 border-b border-line px-4 py-2 font-mono text-[11.5px] last:border-b-0">
+							<li
+								// biome-ignore lint/suspicious/noArrayIndexKey: the list only grows within one run, and the key is the index in the whole list
+								key={`${pos.run}-${requests.length - 2 + i}`}
+								className="row-in flex items-center gap-2 border-b border-line px-4 py-2 font-mono text-[11.5px] last:border-b-0"
+							>
 								<span className="rounded-[4px] bg-surface-2 px-1.5 py-0.5 text-[10px] text-muted">POST</span>
 								<span className="truncate text-fg">{r.route}</span>
 								<span className="ml-auto text-faint">200</span>
@@ -208,7 +214,10 @@ export function DanceConsole() {
 				</aside>
 			</Window>
 			{/* The window runs on into the page, Linear style. */}
-			<div aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-0 hidden h-14 rounded-b-xl bg-linear-to-b from-transparent to-bg lg:block" />
+			<div
+				aria-hidden="true"
+				className="pointer-events-none absolute inset-x-0 bottom-0 hidden h-14 rounded-b-xl bg-linear-to-b from-transparent to-bg lg:block"
+			/>
 			{/* The inspector: the last response, on a sheet raised over the log and the loop. */}
 			{requests.length > 0 && (
 				<div className="sheet absolute right-5 bottom-10 z-10 hidden w-[25rem] lg:block xl:-right-6">
@@ -217,13 +226,17 @@ export function DanceConsole() {
 						<span className="font-mono text-xs text-muted">{requests.at(-1)?.route}</span>
 						<span className="ml-auto text-xs text-faint">200 OK</span>
 					</div>
-					<pre key={`${pos.run}-${requests.length}`} className="row-in line-clamp-[7] p-4 font-mono text-[11.5px] leading-[1.65] break-all whitespace-pre-wrap">
+					<pre
+						key={`${pos.run}-${requests.length}`}
+						className="row-in line-clamp-[7] p-4 font-mono text-[11.5px] leading-[1.65] break-all whitespace-pre-wrap"
+					>
 						<Json text={requests.at(-1)?.response ?? ""} />
 					</pre>
 				</div>
 			)}
 			<p className="sr-only">
-				The window shows a client performing the sign-in, the sign-up and each recovery of the choreography {preset.code}, one prompt at a time.
+				The window shows a client performing the sign-in, the sign-up and each recovery of the choreography {preset.code}, one prompt at a
+				time.
 			</p>
 		</div>
 	);
@@ -238,7 +251,19 @@ function Group({ title, children }: { title: string; children: ReactNode }) {
 	);
 }
 
-function NavItem({ active, disabled, onClick, trailing, children }: { active: boolean; disabled?: boolean; onClick: () => void; trailing?: string; children: ReactNode }) {
+function NavItem({
+	active,
+	disabled,
+	onClick,
+	trailing,
+	children,
+}: {
+	active: boolean;
+	disabled?: boolean;
+	onClick: () => void;
+	trailing?: string;
+	children: ReactNode;
+}) {
 	return (
 		<li>
 			<button
@@ -272,7 +297,9 @@ function Activity({ event: e }: { event: ConsoleEvent }) {
 							{e.choice.map((c, i) => (
 								<span key={c}>
 									{i > 0 && " or "}
-									<code className={`rounded-[4px] px-1 font-mono text-[12px] ${c === e.step ? "bg-accent-wash text-fg" : "bg-surface-2"}`}>{c}</code>
+									<code className={`rounded-[4px] px-1 font-mono text-[12px] ${c === e.step ? "bg-accent-wash text-fg" : "bg-surface-2"}`}>
+										{c}
+									</code>
 								</span>
 							))}
 						</>
@@ -341,8 +368,17 @@ function Json({ text }: { text: string }) {
 	return (
 		<>
 			{text.split(/("[^"]*"(?=\s*:))/).map((part, i) =>
-				// biome-ignore lint/suspicious/noArrayIndexKey: a static split of one string
-				/^"[^"]*"$/.test(part) ? <span key={i} className="text-muted">{part}</span> : <span key={i} className="text-fg">{part}</span>,
+				/^"[^"]*"$/.test(part) ? (
+					// biome-ignore lint/suspicious/noArrayIndexKey: a static split of one string
+					<span key={i} className="text-muted">
+						{part}
+					</span>
+				) : (
+					// biome-ignore lint/suspicious/noArrayIndexKey: a static split of one string
+					<span key={i} className="text-fg">
+						{part}
+					</span>
+				),
 			)}
 		</>
 	);

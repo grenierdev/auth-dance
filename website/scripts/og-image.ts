@@ -37,7 +37,16 @@ try {
 	// The window is the card: the screenshot is exactly 1200 × 630. The time budget lets the embedded fonts load.
 	execFileSync(
 		process.env.CHROME_PATH ?? "google-chrome",
-		["--headless=new", "--disable-gpu", "--hide-scrollbars", "--force-device-scale-factor=1", "--window-size=1200,630", "--virtual-time-budget=2000", `--screenshot=${target}`, `file://${page}`],
+		[
+			"--headless=new",
+			"--disable-gpu",
+			"--hide-scrollbars",
+			"--force-device-scale-factor=1",
+			"--window-size=1200,630",
+			"--virtual-time-budget=2000",
+			`--screenshot=${target}`,
+			`file://${page}`,
+		],
 		{ stdio: "ignore" },
 	);
 	console.log(`Wrote ${target}`);

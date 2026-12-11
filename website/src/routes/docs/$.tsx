@@ -50,13 +50,19 @@ function DocRoute() {
 			<ol className="max-w-[72ch] border-t border-line">
 				{pages.map((p, i) => (
 					<li key={p.url}>
-						<Link to={p.url} className="group grid grid-cols-[2rem_1fr_auto] items-baseline gap-x-4 border-b border-line py-5 transition-colors hover:bg-surface sm:px-3">
+						<Link
+							to={p.url}
+							className="group grid grid-cols-[2rem_1fr_auto] items-baseline gap-x-4 border-b border-line py-5 transition-colors hover:bg-surface sm:px-3"
+						>
 							<span className="font-mono text-xs text-faint">{section.id === "tutorial" ? i + 1 : ""}</span>
 							<span>
 								<span className="block font-medium">{p.title}</span>
 								<span className="mt-1 block text-sm leading-relaxed text-muted">{p.description}</span>
 							</span>
-							<ArrowRightIcon className="size-4 text-faint transition-transform group-hover:translate-x-0.5 group-hover:text-fg" strokeWidth={1.5} />
+							<ArrowRightIcon
+								className="size-4 text-faint transition-transform group-hover:translate-x-0.5 group-hover:text-fg"
+								strokeWidth={1.5}
+							/>
 						</Link>
 					</li>
 				))}

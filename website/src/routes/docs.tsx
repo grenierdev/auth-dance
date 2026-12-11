@@ -7,8 +7,8 @@ export const Route = createFileRoute("/docs")({ component: DocsLayout });
 
 function DocsLayout() {
 	const [open, setOpen] = useState(false);
-	const path = useRouterState({ select: (s) => s.location.pathname });
-	useEffect(() => setOpen(false), [path]);
+	const _path = useRouterState({ select: (s) => s.location.pathname });
+	useEffect(() => setOpen(false), []);
 
 	return (
 		<div className="frame grid lg:grid-cols-[15.5rem_minmax(0,1fr)]">

@@ -1,7 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
+import { allSnippets } from "content-collections";
 import { ArrowRightIcon, ArrowUpRightIcon, PlusIcon } from "lucide-react";
 import type { ReactNode } from "react";
-import { allSnippets } from "content-collections";
 import { Composer } from "@/components/composer";
 import { CopyButton, InstallCommand } from "@/components/copy-button";
 import { FigureDeclare, FigureDerive, FigureRecover } from "@/components/figures";
@@ -38,8 +38,17 @@ const RFCS = [
 
 /** What ships, grouped the way an integrator picks it. */
 const SHIPS = [
-	{ title: "Steps", from: "auth-dance/components/*", items: ["email", "password", "passkey", "otp", "totp", "oidc", "oauth2", "policy"], own: true },
-	{ title: "Social sign-in", from: "auth-dance/components/oauth2/*", items: ["apple", "facebook", "github", "gitlab", "google", "microsoft", "x"] },
+	{
+		title: "Steps",
+		from: "auth-dance/components/*",
+		items: ["email", "password", "passkey", "otp", "totp", "oidc", "oauth2", "policy"],
+		own: true,
+	},
+	{
+		title: "Social sign-in",
+		from: "auth-dance/components/oauth2/*",
+		items: ["apple", "facebook", "github", "gitlab", "google", "microsoft", "x"],
+	},
 	{ title: "Storage", from: "auth-dance/providers/*", items: ["memory", "cloudflare"] },
 	{ title: "Packages", from: "auth-dance/*", items: ["client", "react", "oauth2"] },
 ];
@@ -60,7 +69,9 @@ function Home() {
 					Declare the dance once. <span className="text-muted">Every flow follows.</span>
 				</h1>
 				<div className="mt-8 flex flex-col gap-8 lg:flex-row lg:items-end lg:justify-between">
-					<p className="max-w-[34rem] text-[17px] leading-relaxed text-muted lg:max-w-none">A TypeScript authentication library. Every flow comes from one choreography.</p>
+					<p className="max-w-[34rem] text-[17px] leading-relaxed text-muted lg:max-w-none">
+						A TypeScript authentication library. Every flow comes from one choreography.
+					</p>
 					<div className="flex w-full max-w-[30rem] flex-col gap-2.5 sm:flex-row lg:w-[30rem] lg:shrink-0">
 						<InstallCommand />
 						<Link
@@ -68,7 +79,11 @@ function Home() {
 							params={{ _splat: "tutorial" }}
 							className="group inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-lg bg-fg px-4 text-sm font-medium text-invert transition-opacity hover:opacity-90"
 						>
-							Start the tutorial <ArrowRightIcon className="size-4 transition-transform duration-300 ease-(--ease-out-expo) group-hover:translate-x-0.5" strokeWidth={1.75} />
+							Start the tutorial{" "}
+							<ArrowRightIcon
+								className="size-4 transition-transform duration-300 ease-(--ease-out-expo) group-hover:translate-x-0.5"
+								strokeWidth={1.75}
+							/>
 						</Link>
 					</div>
 				</div>
@@ -78,9 +93,7 @@ function Home() {
 			<section className="frame px-4 pt-32 pb-8 sm:px-6 lg:pt-44">
 				<p className="display max-w-[30ch] text-[1.75rem] leading-[1.2] tracking-[-0.025em] sm:text-[2.4rem]">
 					One declaration, every flow.{" "}
-					<span className="text-muted">
-						Auth Dance derives each flow from one tree of steps, recovery included.
-					</span>
+					<span className="text-muted">Auth Dance derives each flow from one tree of steps, recovery included.</span>
 				</p>
 				<div className="mt-20 grid gap-12 md:grid-cols-3 md:gap-8">
 					<Figure title="Declare" text="One tree of steps: a sequence, a choice, the components each step names.">
@@ -101,9 +114,17 @@ function Home() {
 				text="Add a step, and every flow includes it, the flows you did not consider yet too. One rule holds at startup: every complete path needs a step that proves control."
 				link={{ label: "The choreography", splat: "concepts/choreography" }}
 				subs={[
-					{ title: "Proof of control", text: "A path with only an address is refused before the server starts.", splat: "concepts/choreography" },
+					{
+						title: "Proof of control",
+						text: "A path with only an address is refused before the server starts.",
+						splat: "concepts/choreography",
+					},
 					{ title: "Derived recovery", text: "Each credential recovers through a sign-in without it.", splat: "concepts/recovery" },
-					{ title: "Your own steps", text: "Implement AuthDanceComponent, and your factor works in every flow.", splat: "guides/custom-component" },
+					{
+						title: "Your own steps",
+						text: "Implement AuthDanceComponent, and your factor works in every flow.",
+						splat: "guides/custom-component",
+					},
 				]}
 			>
 				<div className="mx-auto max-w-3xl">
@@ -181,7 +202,10 @@ function Home() {
 			>
 				<Window className="overflow-hidden">
 					{SHIPS.map((g) => (
-						<div key={g.title} className="grid gap-x-8 gap-y-3 border-b border-line px-5 py-5 last:border-b-0 md:grid-cols-[15rem_minmax(0,1fr)]">
+						<div
+							key={g.title}
+							className="grid gap-x-8 gap-y-3 border-b border-line px-5 py-5 last:border-b-0 md:grid-cols-[15rem_minmax(0,1fr)]"
+						>
 							<div>
 								<p className="text-[13px] font-medium">{g.title}</p>
 								<p className="mt-1 font-mono text-[11.5px] whitespace-nowrap text-faint">{g.from}</p>
@@ -212,16 +236,31 @@ function Home() {
 			<section className="frame px-4 pt-32 sm:px-6 lg:pt-40">
 				<div className="flex items-end justify-between gap-6">
 					<h2 className="display text-[2rem] sm:text-[2.6rem]">The tutorial</h2>
-					<Link to="/docs/$" params={{ _splat: "tutorial" }} className="group hidden items-center gap-1.5 text-sm text-muted transition-colors hover:text-fg sm:inline-flex">
-						Four pages <ArrowRightIcon className="size-3.5 transition-transform duration-300 ease-(--ease-out-expo) group-hover:translate-x-0.5" strokeWidth={1.75} />
+					<Link
+						to="/docs/$"
+						params={{ _splat: "tutorial" }}
+						className="group hidden items-center gap-1.5 text-sm text-muted transition-colors hover:text-fg sm:inline-flex"
+					>
+						Four pages{" "}
+						<ArrowRightIcon
+							className="size-3.5 transition-transform duration-300 ease-(--ease-out-expo) group-hover:translate-x-0.5"
+							strokeWidth={1.75}
+						/>
 					</Link>
 				</div>
 				<ol className="relative mt-12 grid gap-10 sm:grid-cols-2 lg:grid-cols-4 lg:gap-8">
 					<span aria-hidden="true" className="absolute top-[5px] right-0 left-0 hidden h-px bg-line-strong lg:block" />
 					{TUTORIAL.map(([slug, title, text], i) => (
 						<li key={slug} className="relative">
-							<span aria-hidden="true" className={`relative block size-[11px] rounded-full border-2 border-bg ${i === 0 ? "bg-accent" : "bg-line-strong"}`} />
-							<Link to="/docs/$" params={{ _splat: `tutorial/${slug}` }} className="mt-5 block text-[15px] font-medium transition-colors hover:text-accent-text">
+							<span
+								aria-hidden="true"
+								className={`relative block size-[11px] rounded-full border-2 border-bg ${i === 0 ? "bg-accent" : "bg-line-strong"}`}
+							/>
+							<Link
+								to="/docs/$"
+								params={{ _splat: `tutorial/${slug}` }}
+								className="mt-5 block text-[15px] font-medium transition-colors hover:text-accent-text"
+							>
 								{title}
 							</Link>
 							<p className="mt-2 text-[13.5px] leading-relaxed text-muted">{text}</p>
@@ -298,7 +337,11 @@ function Feature({
 						params={{ _splat: link.splat }}
 						className="group mt-4 inline-flex items-center gap-1.5 text-sm font-medium transition-colors hover:text-accent-text"
 					>
-						{link.label} <ArrowRightIcon className="size-3.5 transition-transform duration-300 ease-(--ease-out-expo) group-hover:translate-x-0.5" strokeWidth={1.75} />
+						{link.label}{" "}
+						<ArrowRightIcon
+							className="size-3.5 transition-transform duration-300 ease-(--ease-out-expo) group-hover:translate-x-0.5"
+							strokeWidth={1.75}
+						/>
 					</Link>
 				</div>
 			</div>
@@ -310,7 +353,10 @@ function Feature({
 							<Link to="/docs/$" params={{ _splat: s.splat }} className="group block">
 								<p className="flex items-center gap-1.5 text-[14px] font-medium">
 									{s.title}
-									<ArrowRightIcon className="size-3.5 text-faint opacity-0 transition-[opacity,transform] duration-300 ease-(--ease-out-expo) group-hover:translate-x-0.5 group-hover:opacity-100" strokeWidth={1.75} />
+									<ArrowRightIcon
+										className="size-3.5 text-faint opacity-0 transition-[opacity,transform] duration-300 ease-(--ease-out-expo) group-hover:translate-x-0.5 group-hover:opacity-100"
+										strokeWidth={1.75}
+									/>
 								</p>
 								<p className="mt-1.5 text-[13.5px] leading-relaxed text-muted">{s.text}</p>
 							</Link>

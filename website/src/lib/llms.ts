@@ -3,7 +3,8 @@ import { overview, pagesOf, readingOrder, SECTIONS } from "@/lib/docs";
 /** The llms.txt files follow the proposal at https://llmstxt.org. */
 const SITE = "https://auth.dance";
 const NAME = "Auth Dance";
-const SUMMARY = "Auth Dance is an authentication library for TypeScript. You declare the steps one time, and it derives every flow from them.";
+const SUMMARY =
+	"Auth Dance is an authentication library for TypeScript. You declare the steps one time, and it derives every flow from them.";
 
 export const textResponse = (body: string) => new Response(body, { headers: { "content-type": "text/plain; charset=utf-8" } });
 

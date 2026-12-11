@@ -7,7 +7,12 @@ export function DocsNav({ onNavigate }: { onNavigate?: () => void }) {
 	return (
 		<nav aria-label="Documentation" className="text-sm">
 			{overview && (
-				<Link to="/docs" activeOptions={{ exact: true }} onClick={onNavigate} className="mb-6 block rounded-md px-2.5 py-1.5 text-[13.5px] font-medium text-muted transition-colors hover:text-fg data-[status=active]:bg-surface-2 data-[status=active]:text-fg">
+				<Link
+					to="/docs"
+					activeOptions={{ exact: true }}
+					onClick={onNavigate}
+					className="mb-6 block rounded-md px-2.5 py-1.5 text-[13.5px] font-medium text-muted transition-colors hover:text-fg data-[status=active]:bg-surface-2 data-[status=active]:text-fg"
+				>
 					Introduction
 				</Link>
 			)}
