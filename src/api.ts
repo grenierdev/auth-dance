@@ -42,6 +42,7 @@ import {
 	ComponentNotSendableError,
 	ComponentNotVerifiableError,
 	ConfirmationRequiredError,
+	FlowDisabledError,
 	FreshSignInRequiredError,
 	IdentityMismatchError,
 	IdentityNotFoundError,
@@ -218,19 +219,96 @@ export interface AuthDanceApiHooks {
 	onError?(event: AuthDanceHookErrorEvent): void | Promise<void>;
 }
 
+/** The nine flows. A choreography function answers for each one. */
+export type AuthDanceChoreographyFlow =
+	| "sign-in"
+	| "sign-up"
+	| "enroll"
+	| "unenroll"
+	| "rotate"
+	| "recover"
+	| "subscribe"
+	| "unsubscribe"
+	| "delete";
+
+/**
+ * What the library hands a choreography function. The library calls the function each time a flow reads the
+ * choreography, so the function sees the dance as it stands at that moment.
+ */
+export interface AuthDanceChoreographyContext {
+	/** Which flow asks. */
+	flow: AuthDanceChoreographyFlow;
+	/**
+	 * The steps the owner already completed, oldest first. A sign-up counts a step only once its value is confirmed. A
+	 * recover gives the steps of its recovery dance. Every other flow gives an empty path.
+	 */
+	path: string[];
+	/**
+	 * The identity as it stands, when the library holds one.
+	 *
+	 * - A sign-in and a recover give it after a step resolves it, and omit it before.
+	 * - A sign-up gives the identity it builds, with each record it collected. A record with `confirmed: false` holds a
+	 *   value that the owner did not prove yet.
+	 * - Every other flow gives the stored identity behind the access token, as it stands before the flow changes it.
+	 */
+	identity?: AuthDanceIdentity;
+}
+
+/**
+ * Returns the choreography for the dance in progress, or `false` to disable the flow. Give it to
+ * `AuthDanceApiOptions.choreography`.
+ *
+ * The library can call it more than one time for one request. Keep it fast, and keep what it reads from a slow store.
+ *
+ * The library keeps the result of its check for each tree object, so the function can return the same tree again
+ * at no cost. Do not change a tree after the function returns it. Return a new tree instead.
+ *
+ * @returns The tree, or `false`. With `false`, the flow raises `FlowDisabledError`. An enroll, a rotate, a subscribe
+ * and a delete walk no tree, so they read only whether the answer is `false`.
+ */
+export type AuthDanceChoreographyFunction = (
+	context: AuthDanceChoreographyContext,
+) => AuthDanceChoreography | false | Promise<AuthDanceChoreography | false>;
+
 /** Everything `AuthDanceApi` needs to run the dance. */
 export interface AuthDanceApiOptions {
 	/** Where the library delivers a message, keyed by the channel name a component asks for. */
 	channels: Record<string, AuthDanceChannel>;
 	/**
-	 * The declaration the sign-in, the sign-up, the recover and the unenroll flow read.
+	 * The declaration the sign-in, the sign-up, the recover, the unenroll and the unsubscribe flow read. Give a tree, or
+	 * a function that returns the tree for the dance in progress.
 	 *
 	 * Every complete path needs one step that proves control, a challenge or a component that sets `proves`. An
 	 * address alone names an identity and proves nothing, so `choice("email", "passkey")` is refused. The
 	 * constructor raises `InvalidChoreographyError` for such a path, and `UnknownComponentError` for a step that
 	 * `components` does not declare.
+	 *
+	 * A function lets the policy change with the flow and with the owner. The library calls it each time a flow reads
+	 * the choreography, with the flow, the steps already done and the identity as it stands. The constructor cannot
+	 * read a function, so a flow checks each tree that the function returns the same way, before it uses it.
+	 *
+	 * A function that returns `false` disables the flow. The flow raises `FlowDisabledError` at its start, and at each
+	 * later step of a dance that started before. The library asks for each of the nine flows, so a function can
+	 * disable a flow that walks no tree, a delete for example.
+	 *
+	 * The state holds only the names of the steps already done. The tree that the function returns must keep these
+	 * steps as the start of a path, or the library raises `ComponentNotInChoreographyError`.
+	 *
+	 * An answer that changes with the records of the identity tells something to each person who knows the address:
+	 * the next prompt, or that the flow is disabled for that identity. Before a step proves control, change the answer
+	 * only on what the address itself tells, its domain for example.
+	 *
+	 * @example
+	 * ```ts
+	 * // No registration. A suspended identity signs in no more.
+	 * choreography: ({ flow, path, identity }) => {
+	 * 	if (flow === "sign-up") return false;
+	 * 	if (flow === "sign-in" && path.includes("password") && identity?.data?.suspended) return false;
+	 * 	return sequence("email", "password");
+	 * },
+	 * ```
 	 */
-	choreography: AuthDanceChoreography;
+	choreography: AuthDanceChoreography | AuthDanceChoreographyFunction;
 	/** What each step does, keyed by the name the choreography and the prompts use. */
 	components: Record<string, AuthDanceComponent>;
 	/**
@@ -245,6 +323,11 @@ export interface AuthDanceApiOptions {
 	 * entry that names the key itself or an undeclared component. It also raises it for an entry with a path that
 	 * holds no identification, that proves control before its first identification, or that holds no step that
 	 * proves control.
+	 *
+	 * With a function in `choreography`, the constructor does not check the keys, and the derived rule reads the tree
+	 * that the function returns for the recovery in progress. When that tree holds no step of the component, the
+	 * component is not recoverable for that identity. A function that returns `false` for `recover` disables every
+	 * recovery, an entry of this map included.
 	 *
 	 * @defaultValue Every component recovers through the derived rule.
 	 */
@@ -457,14 +540,19 @@ export class AuthDanceApi {
 	#decodedSecret: Uint8Array;
 	#keys: AuthDanceKeys;
 	#issuer: string;
-	// The derived recovery choreographies, for the choreography object they derive from.
-	#recoveryCache: { choreography: AuthDanceChoreography; derived: Map<string, AuthDanceChoreography | null> } | undefined;
+	// The derived recovery choreographies, for each choreography object they derive from.
+	#recoveryCache = new WeakMap<AuthDanceChoreography, Map<string, AuthDanceChoreography | null>>();
+	// The trees of a choreography function that passed the check of the constructor.
+	#checked = new WeakSet<AuthDanceChoreography>();
 	// The id the state store gave each state this instance read back. A step writes the same record again under it.
 	#storeIds = new WeakMap<AuthDanceState, string>();
 
 	/**
 	 * Builds the state machine from a policy. It decodes `options.secret` one time and keeps the raw key. It checks
 	 * `options.keys` and `options.tokens.issuer`, and imports no key: the first token imports the key that signs it.
+	 *
+	 * It checks `options.choreography` when it is a tree. It never calls a choreography function: a flow checks each
+	 * tree that the function returns, before it uses it.
 	 *
 	 * @throws {TypeError} When `options.keys` holds a key `AuthDanceKeys` refuses, when `options.tokens.issuer` is not an
 	 * `https:` URL, or when a name of `options.tokens.scopes` is not a scope token.
@@ -483,8 +571,25 @@ export class AuthDanceApi {
 				throw new TypeError(`scope ${JSON.stringify(scope)} is not a scope token of RFC 6749 §3.3`);
 			}
 		}
-		for (const { component, path } of walk(options.choreography)) {
-			if (component && !options.components[component.component]) {
+		const { choreography } = options;
+		if (typeof choreography !== "function") {
+			this.#checkChoreography(choreography);
+		}
+		for (const [name, recovery] of Object.entries(options.recovery ?? {})) {
+			// A choreography function can return a tree with this step for one identity only.
+			if (typeof choreography !== "function" && !this.#isChoreographyComponent(choreography, name)) {
+				throw new InvalidChoreographyError(`recovery names ${name}, which is not a step of the choreography`);
+			}
+			if (recovery !== false) {
+				this.#checkRecoveryChoreography(name, recovery);
+			}
+		}
+	}
+
+	// Every step of the tree is declared, and every complete path proves control at or after its first identification.
+	#checkChoreography(choreography: AuthDanceChoreography): void {
+		for (const { component, path } of walk(choreography)) {
+			if (component && !this.#options.components[component.component]) {
 				throw new UnknownComponentError(component.component);
 			}
 			if (!component) {
@@ -492,14 +597,56 @@ export class AuthDanceApi {
 				this.#requireProofAfterIdentification(path.map((c) => c.component));
 			}
 		}
-		for (const [name, recovery] of Object.entries(options.recovery ?? {})) {
-			if (!this.#isChoreographyComponent(name)) {
-				throw new InvalidChoreographyError(`recovery names ${name}, which is not a step of the choreography`);
-			}
-			if (recovery !== false) {
-				this.#checkRecoveryChoreography(name, recovery);
-			}
+	}
+
+	// The answer of `options.choreography` for the dance in progress, unchecked. A tree answers the same for every
+	// flow. A function that answers `false` disables the flow, so every read of the choreography stops a disabled flow.
+	async #askChoreography(context: AuthDanceChoreographyContext): Promise<unknown> {
+		const option = this.#options.choreography;
+		if (typeof option !== "function") {
+			return option;
 		}
+		// The path is a copy, so a change to it does not reach the state.
+		const answer: unknown = await option({ ...context, path: [...context.path] });
+		if (answer === false) {
+			throw new FlowDisabledError(context.flow);
+		}
+		return answer;
+	}
+
+	// The tree of the dance in progress. A tree from a choreography function gets the check of the constructor one
+	// time for each tree object. The tree of `options.choreography` got it in the constructor.
+	async #policy(context: AuthDanceChoreographyContext): Promise<AuthDanceChoreography> {
+		const answer = await this.#askChoreography(context);
+		if (answer === this.#options.choreography) {
+			return answer as AuthDanceChoreography;
+		}
+		if (typeof answer !== "object" || answer === null) {
+			throw new InvalidChoreographyError("the choreography function returned no choreography");
+		}
+		const choreography = answer as AuthDanceChoreography;
+		if (!this.#checked.has(choreography)) {
+			this.#checkChoreography(choreography);
+			this.#checked.add(choreography);
+		}
+		return choreography;
+	}
+
+	// A step that walks no tree asks only whether its flow runs: each step of an enroll, a rotate, a subscribe and a
+	// delete, and the steps of a recover after its recovery dance.
+	async #requireFlow(flow: AuthDanceChoreographyFlow, identity: AuthDanceIdentity, path: string[] = []): Promise<void> {
+		await this.#askChoreography({ flow, path, identity });
+	}
+
+	// The session and the identity behind the state of a flow that needs an access token. A flow that the choreography
+	// function disables stops here.
+	async #stateIdentity(state: {
+		kind: AuthDanceChoreographyFlow;
+		sessionId: string;
+	}): Promise<{ session: AuthDanceSession; identity: AuthDanceIdentity }> {
+		const found = await this.#getSessionAndIdentity(state.sessionId);
+		await this.#requireFlow(state.kind, found.identity);
+		return found;
 	}
 
 	// An entry of `options.recovery` never names the component it resets, and each of its paths is a recovery path.
@@ -547,22 +694,28 @@ export class AuthDanceApi {
 	}
 
 	// The recovery dance of a component: the entry of `options.recovery`, or a sign-in without the component. Returns
-	// `null` for a component that is not recoverable. The derived result is cached for as long as the choreography
-	// object stays the same.
-	#recoveryChoreography(name: string): AuthDanceChoreography | null {
+	// `null` for a component that is not recoverable. The derived result is cached for each choreography object.
+	//
+	// `context` is the recovery in progress: the steps of its dance already done, and the identity once a step resolved
+	// it. The choreography answers first, so a function that disables the recover stops an entry of `options.recovery`
+	// too.
+	async #recoveryChoreography(name: string, context: Omit<AuthDanceChoreographyContext, "flow">): Promise<AuthDanceChoreography | null> {
+		const choreography = await this.#policy({ flow: "recover", ...context });
 		const explicit = this.#options.recovery?.[name];
 		if (explicit !== undefined) {
 			return explicit === false ? null : explicit;
 		}
-		if (this.#recoveryCache?.choreography !== this.#options.choreography) {
-			this.#recoveryCache = { choreography: this.#options.choreography, derived: new Map() };
+		let cache = this.#recoveryCache.get(choreography);
+		if (!cache) {
+			cache = new Map();
+			this.#recoveryCache.set(choreography, cache);
 		}
-		const cached = this.#recoveryCache.derived.get(name);
+		const cached = cache.get(name);
 		if (cached !== undefined) {
 			return cached;
 		}
 		const branches: AuthDanceChoreography[] = [];
-		for (const { component, path } of walk(this.#options.choreography)) {
+		for (const { component, path } of walk(choreography)) {
 			const names = path.map((c) => c.component);
 			if (component !== null || !names.includes(name)) {
 				continue;
@@ -573,12 +726,12 @@ export class AuthDanceApi {
 			}
 		}
 		const derived = branches.length > 0 ? simplify(choice(...branches)) : null;
-		this.#recoveryCache.derived.set(name, derived);
+		cache.set(name, derived);
 		return derived;
 	}
 
-	#requireRecoveryChoreography(name: string): AuthDanceChoreography {
-		const recovery = this.#recoveryChoreography(name);
+	async #requireRecoveryChoreography(name: string, context: Omit<AuthDanceChoreographyContext, "flow">): Promise<AuthDanceChoreography> {
+		const recovery = await this.#recoveryChoreography(name, context);
 		if (!recovery) {
 			throw new ComponentNotRecoverableError(name);
 		}
@@ -932,10 +1085,11 @@ export class AuthDanceApi {
 	// The phase the flow waits in. Both step methods dispatch on it. A state that holds an unproven value takes
 	// the validation branch. Every other state takes the prompt branch. A sign-in has no validation phase, and
 	// a confirmation-only flow — unenroll, unsubscribe, delete — has none either.
-	#awaitsValidation(state: AuthDanceState): boolean {
+	async #awaitsValidation(state: AuthDanceState): Promise<boolean> {
 		switch (state.kind) {
 			case "sign-up":
-				return this.#signUpStepPending(state);
+				// #signUpWalk counts confirmed components only. The walk stays on the same step until the proof lands.
+				return (await this.#signUpPending(state)) !== undefined;
 			case "enroll":
 				return this.#isPending(state.components, state.component);
 			case "rotate":
@@ -959,14 +1113,9 @@ export class AuthDanceApi {
 		return components.some((c) => c.kind !== "channel" && c.component === name && !c.confirmed);
 	}
 
-	// #signUpPath counts confirmed components only. The walk stays on the same step until the proof lands.
-	#signUpStepPending(state: AuthDanceStateSignUp): boolean {
-		return this.#signUpPending(state) !== undefined;
-	}
-
 	// The name of the component of the current sign-up step that waits for its validation, or `undefined` for none.
-	#signUpPending(state: AuthDanceStateSignUp): string | undefined {
-		const nextMove = peek(this.#options.choreography, this.#signUpPath(state));
+	async #signUpPending(state: AuthDanceStateSignUp): Promise<string | undefined> {
+		const { nextMove } = await this.#signUpWalk(state);
 		if (nextMove === null) {
 			return undefined;
 		}
@@ -1155,10 +1304,14 @@ export class AuthDanceApi {
 
 	async #advance(options: AuthDanceAdvance): Promise<AuthDanceResponse> {
 		const authFlow = options.flow === "sign-in" || options.flow === "sign-up";
-		const nextMove = authFlow ? peek(this.#options.choreography, options.path) : null;
+		const choreography = authFlow
+			? await this.#policy({ flow: options.flow as "sign-in" | "sign-up", path: options.path, identity: options.identity })
+			: null;
+		const nextMove = choreography ? peek(choreography, options.path) : null;
 		if (nextMove === null) {
 			if (authFlow) {
-				// `options.choreography` can change after the constructor checked it.
+				// `options.choreography` can change after the constructor checked it, and the path can join steps of
+				// more than one tree when a choreography function changes its answer from one step to the next.
 				this.#requireProof(options.path);
 			}
 			const identity = options.identity;
@@ -1221,7 +1374,11 @@ export class AuthDanceApi {
 		path: string[],
 		componentName?: string,
 	): { choreographyComponent: AuthDanceChoreographyComponent; authComponent: AuthDanceComponent } {
-		const nextMove = peek(choreography, path)!;
+		const nextMove = peek(choreography, path);
+		if (nextMove === null) {
+			// A tree that changed from one step to the next can end at a path that the state did not complete.
+			throw new ComponentNotInChoreographyError(componentName);
+		}
 		const choreographyComponent = nextMove.kind === "component" ? nextMove : nextMove.components.find((c) => c.component === componentName);
 		if (!choreographyComponent) {
 			throw new ComponentNotInChoreographyError(componentName);
@@ -1237,14 +1394,16 @@ export class AuthDanceApi {
 	// index in `skipped` for #popStep. A choice stays for the owner to answer. Nothing skips before a step of the path
 	// proves control, so a person who only knows an identification cannot tell from the next prompt what the identity
 	// holds.
+	//
+	// `resolve` gives the tree for the path as it stands, so a choreography function sees each skipped step.
 	async #skipSteps(
-		choreography: AuthDanceChoreography,
+		resolve: () => Promise<AuthDanceChoreography>,
 		state: { path: string[]; skipped?: number[] },
 		proves: (name: string) => boolean,
 		context: (name: string) => AuthDanceComponentContext,
 	): Promise<void> {
 		while (state.path.some(proves)) {
-			const nextMove = peek(choreography, state.path);
+			const nextMove = peek(await resolve(), state.path);
 			if (nextMove?.kind !== "component") {
 				return;
 			}
@@ -1301,21 +1460,32 @@ export class AuthDanceApi {
 	// a confirmed record for it, so a step that an earlier step already proved is skipped: the code that proves an
 	// address proves the one-time code challenge the address brings along. A step with an unconfirmed record stays
 	// next, and the flow resumes its verification.
-	#signUpPath(state: AuthDanceStateSignUp): string[] {
+	//
+	// Returns the path, the tree for that path, and the step that tree asks for next, `null` for a complete path. A
+	// choreography function answers for each step of the walk.
+	async #signUpWalk(state: AuthDanceStateSignUp): Promise<{
+		path: string[];
+		choreography: AuthDanceChoreography;
+		nextMove: AuthDanceChoreographyComponent | AuthDanceChoreographyChoice<AuthDanceChoreographyComponent> | null;
+	}> {
 		const confirmed = new Set(state.components.filter((c) => c.kind !== "channel" && c.confirmed).map((c) => c.component));
+		const identity = this.#signUpIdentity(state);
 		const path: string[] = [];
 		for (;;) {
-			const nextMove = peek(this.#options.choreography, path);
-			if (nextMove === null) {
-				return path;
-			}
-			const offered = nextMove.kind === "component" ? [nextMove] : nextMove.components;
+			const choreography = await this.#policy({ flow: "sign-up", path, identity });
+			const nextMove = peek(choreography, path);
+			const offered = nextMove === null ? [] : nextMove.kind === "component" ? [nextMove] : nextMove.components;
 			const passed = offered.find((c) => confirmed.has(c.component));
 			if (!passed) {
-				return path;
+				return { path, choreography, nextMove };
 			}
 			path.push(passed.component);
 		}
+	}
+
+	// The identity a sign-up builds. Storage holds nothing of it until the dance completes.
+	#signUpIdentity(state: AuthDanceStateSignUp): AuthDanceIdentity {
+		return { id: state.identityId, data: {}, components: state.components };
 	}
 
 	#signInContext(state: AuthDanceStateSignIn, component: string, identity: AuthDanceIdentity | undefined): AuthDanceComponentContext {
@@ -1341,11 +1511,7 @@ export class AuthDanceApi {
 			name: component,
 			stateId: state.id,
 			flow: "sign-up",
-			identity: {
-				id: state.identityId,
-				data: {},
-				components: state.components,
-			},
+			identity: this.#signUpIdentity(state),
 			followUp: this.#followUpOf(state, component),
 		};
 	}
@@ -1456,7 +1622,7 @@ export class AuthDanceApi {
 		ctx: AuthDanceComponentContext;
 		verificationAuthDanceComponent: AuthDanceComponent;
 	}> {
-		const { identity } = await this.#getSessionAndIdentity(state.sessionId);
+		const { identity } = await this.#stateIdentity(state);
 		const authComponent = this.#options.components[state.component];
 		if (!authComponent) {
 			throw new UnknownComponentError(state.component);
@@ -1502,7 +1668,7 @@ export class AuthDanceApi {
 		authComponent: AuthDanceComponent;
 		verificationAuthDanceComponent: AuthDanceComponent;
 	}> {
-		const { identity } = await this.#getSessionAndIdentity(state.sessionId);
+		const { identity } = await this.#stateIdentity(state);
 		const authComponent = this.#options.components[state.component];
 		if (!authComponent) {
 			throw new UnknownComponentError(state.component);
@@ -1546,8 +1712,8 @@ export class AuthDanceApi {
 		identity.components.push(...components);
 	}
 
-	#isChoreographyComponent(component: string): boolean {
-		for (const { component: step } of walk(this.#options.choreography)) {
+	#isChoreographyComponent(choreography: AuthDanceChoreography, component: string): boolean {
+		for (const { component: step } of walk(choreography)) {
 			if (step?.component === component) {
 				return true;
 			}
@@ -1567,6 +1733,8 @@ export class AuthDanceApi {
 		};
 	}
 
+	// The identity a recovery resolved. Each phase after the first identification reads it, so a recover that the
+	// choreography function disables stops here.
 	async #recoverIdentity(state: AuthDanceStateRecover): Promise<AuthDanceIdentity> {
 		if (!state.identityId) {
 			throw new RecoveryNotIdentifiedError(state.component);
@@ -1575,6 +1743,7 @@ export class AuthDanceApi {
 		if (!identity) {
 			throw new IdentityNotFoundError(state.identityId);
 		}
+		await this.#requireFlow("recover", identity, state.path);
 		return identity;
 	}
 
@@ -1607,15 +1776,15 @@ export class AuthDanceApi {
 		identity: AuthDanceIdentity | undefined,
 		expireAt: Date,
 	): Promise<AuthDanceResponseState> {
-		const recovery = this.#requireRecoveryChoreography(state.component);
+		const resolve = () => this.#requireRecoveryChoreography(state.component, { path: state.path, identity });
 		// An address on the path counts toward the proof, because the path holds it only once its one-time code landed.
 		await this.#skipSteps(
-			recovery,
+			resolve,
 			state,
 			(name) => this.#provesInRecovery(name),
 			(name) => this.#recoverContext(state, name, identity),
 		);
-		const nextMove = peek(recovery, state.path);
+		const nextMove = peek(await resolve(), state.path);
 		if (nextMove !== null) {
 			return this.#promptResponse(state, nextMove, expireAt, "recover");
 		}
@@ -1694,15 +1863,21 @@ export class AuthDanceApi {
 		return { components, channels };
 	}
 
-	// A removal must not lock the identity out. Pass the whole collateral set of #removalCollateral, never one name.
-	#isChoreographyCompletableWithout(identity: AuthDanceIdentity, removed: ReadonlySet<string>): boolean {
+	// A removal must not lock the identity out. Pass the whole collateral set of #removalCollateral, never one name. The
+	// check reads the tree for the identity as it stands, before the removal.
+	async #isChoreographyCompletableWithout(
+		flow: "unenroll" | "unsubscribe",
+		identity: AuthDanceIdentity,
+		removed: ReadonlySet<string>,
+	): Promise<boolean> {
+		const choreography = await this.#policy({ flow, path: [], identity });
 		const surviving = identity.components
 			.filter(
 				(c): c is AuthDanceIdentityIdentification | AuthDanceIdentityChallenge =>
 					c.kind !== "channel" && c.confirmed && !removed.has(c.component),
 			)
 			.map((c) => c.component);
-		for (const { component: nextMove, path } of walk(this.#options.choreography)) {
+		for (const { component: nextMove, path } of walk(choreography)) {
 			if (nextMove === null && path.every((p) => surviving.includes(p.component))) {
 				return true;
 			}
@@ -1720,8 +1895,8 @@ export class AuthDanceApi {
 		ctx: AuthDanceComponentContext;
 		verificationAuthDanceComponent: AuthDanceComponent;
 	}> {
-		const path = this.#signUpPath(state);
-		const { choreographyComponent, authComponent } = this.#resolveStep(this.#options.choreography, path, componentName);
+		const { path, choreography } = await this.#signUpWalk(state);
+		const { choreographyComponent, authComponent } = this.#resolveStep(choreography, path, componentName);
 		const identityComponent = state.components.find((c) => c.kind !== "channel" && c.component === choreographyComponent.component);
 		if (!identityComponent) {
 			throw new ComponentNotCollectedError(choreographyComponent.component);
@@ -1819,18 +1994,20 @@ export class AuthDanceApi {
 	 * This flow needs no access token and no fresh sign-in. No per-identity bucket guards it.
 	 *
 	 * @returns The encrypted state, the first prompt, and the moment the state expires.
+	 * @throws FlowDisabledError when the choreography function returns `false` for a sign-in.
 	 * @throws ChoreographyEmptyError when the choreography is already over at its first step.
-	 * @throws UnknownComponentError when the first step names a component `options.components` does not declare.
+	 * @throws UnknownComponentError when a step names a component `options.components` does not declare.
+	 * @throws InvalidChoreographyError when the tree a choreography function returns fails the check of the constructor.
 	 */
 	signIn(): Promise<AuthDanceResponseState> {
-		return this.#guard("signIn", () => {
+		return this.#guard("signIn", async () => {
 			const expireAt = this.#expireAt(this.#options.durations?.sign_in);
 			const state: AuthDanceStateSignIn = {
 				kind: "sign-in",
 				id: ksuid("st_"),
 				path: [],
 			};
-			const nextMove = peek(this.#options.choreography, []);
+			const nextMove = peek(await this.#policy({ flow: "sign-in", path: [] }), []);
 			if (nextMove === null) {
 				throw new ChoreographyEmptyError();
 			}
@@ -1846,11 +2023,13 @@ export class AuthDanceApi {
 	 * step consumes the per-identity buckets of the identity id the state carries.
 	 *
 	 * @returns The encrypted state, the first prompt, and the moment the state expires.
+	 * @throws FlowDisabledError when the choreography function returns `false` for a sign-up.
 	 * @throws ChoreographyEmptyError when the choreography is already over at its first step.
-	 * @throws UnknownComponentError when the first step names a component `options.components` does not declare.
+	 * @throws UnknownComponentError when a step names a component `options.components` does not declare.
+	 * @throws InvalidChoreographyError when the tree a choreography function returns fails the check of the constructor.
 	 */
 	signUp(): Promise<AuthDanceResponseState> {
-		return this.#guard("signUp", () => {
+		return this.#guard("signUp", async () => {
 			const expireAt = this.#expireAt(this.#options.durations?.sign_up);
 			const state: AuthDanceStateSignUp = {
 				kind: "sign-up",
@@ -1858,7 +2037,7 @@ export class AuthDanceApi {
 				identityId: ksuid("id_"),
 				components: [],
 			};
-			const nextMove = peek(this.#options.choreography, []);
+			const nextMove = peek(await this.#policy({ flow: "sign-up", path: [], identity: this.#signUpIdentity(state) }), []);
 			if (nextMove === null) {
 				throw new ChoreographyEmptyError();
 			}
@@ -1876,6 +2055,7 @@ export class AuthDanceApi {
 	 * @returns The encrypted state, the prompt of the component, and the moment the state expires.
 	 * @throws InvalidAccessTokenError, SessionNotFoundError or IdentityNotFoundError when the token resolves to nothing.
 	 * @throws RateLimitedError when the `manage` bucket of the session is empty.
+	 * @throws FlowDisabledError when the choreography function returns `false` for an enroll.
 	 * @throws ComponentAlreadyEnrolledError when the identity already carries that component.
 	 * @throws UnknownComponentError when `options.components` declares no component of that name.
 	 * @throws FreshSignInRequiredError when the sign-in is older than the elevated window.
@@ -1884,6 +2064,7 @@ export class AuthDanceApi {
 		return this.#guard("enroll", async () => {
 			const { session, identity, authTime } = await this.#unrollAccessToken(options.access_token);
 			await this.#consumeRateLimit("manage", `session:${session.id}`);
+			await this.#requireFlow("enroll", identity);
 			if (identity.components.some((c) => c.kind !== "channel" && c.component === options.name)) {
 				throw new ComponentAlreadyEnrolledError(options.name);
 			}
@@ -1917,6 +2098,7 @@ export class AuthDanceApi {
 	 * @returns The encrypted state, a confirmation prompt, and the moment the state expires.
 	 * @throws InvalidAccessTokenError, SessionNotFoundError or IdentityNotFoundError when the token resolves to nothing.
 	 * @throws RateLimitedError when the `manage` bucket of the session is empty.
+	 * @throws FlowDisabledError when the choreography function returns `false` for an unenroll.
 	 * @throws ComponentNotEnrolledError when the identity carries no such component.
 	 * @throws UnknownComponentError when `options.components` declares no component of that name.
 	 * @throws FreshSignInRequiredError when the sign-in is older than the elevated window.
@@ -1926,6 +2108,7 @@ export class AuthDanceApi {
 		return this.#guard("unenroll", async () => {
 			const { session, identity, authTime } = await this.#unrollAccessToken(options.access_token);
 			await this.#consumeRateLimit("manage", `session:${session.id}`);
+			await this.#requireFlow("unenroll", identity);
 			if (!identity.components.some((c) => c.kind !== "channel" && c.component === options.name)) {
 				throw new ComponentNotEnrolledError(options.name);
 			}
@@ -1933,7 +2116,8 @@ export class AuthDanceApi {
 				throw new UnknownComponentError(options.name);
 			}
 			this.#requireFreshSignIn(authTime);
-			if (!this.#isChoreographyCompletableWithout(identity, this.#removalCollateral(identity, options.name, "component").components)) {
+			const collateral = this.#removalCollateral(identity, options.name, "component");
+			if (!(await this.#isChoreographyCompletableWithout("unenroll", identity, collateral.components))) {
 				throw new WouldLockOutError(options.name);
 			}
 			const expireAt = this.#expireAt(this.#options.durations?.unenroll);
@@ -1964,6 +2148,7 @@ export class AuthDanceApi {
 	 * @returns The encrypted state, the first prompt, and the moment the state expires.
 	 * @throws InvalidAccessTokenError, SessionNotFoundError or IdentityNotFoundError when the token resolves to nothing.
 	 * @throws RateLimitedError when the `manage` bucket of the session is empty.
+	 * @throws FlowDisabledError when the choreography function returns `false` for a rotate.
 	 * @throws ComponentNotEnrolledError when the identity carries no such component.
 	 * @throws UnknownComponentError when `options.components` declares no component of that name.
 	 * @throws FreshSignInRequiredError when the sign-in is older than the elevated window.
@@ -1972,6 +2157,7 @@ export class AuthDanceApi {
 		return this.#guard("rotate", async () => {
 			const { session, identity, authTime } = await this.#unrollAccessToken(options.access_token);
 			await this.#consumeRateLimit("manage", `session:${session.id}`);
+			await this.#requireFlow("rotate", identity);
 			if (!identity.components.some((c) => c.kind !== "channel" && c.component === options.name)) {
 				throw new ComponentNotEnrolledError(options.name);
 			}
@@ -2023,15 +2209,17 @@ export class AuthDanceApi {
 	 * @param options `name` is the component the recovery resets.
 	 * @returns The encrypted state, the first prompt of the recovery choreography, and the moment the state expires.
 	 * @throws UnknownComponentError when `options.components` declares no component of that name.
+	 * @throws FlowDisabledError when the choreography function returns `false` for a recover.
 	 * @throws ComponentNotRecoverableError when `options.recovery` marks the component `false`, or when no path of
 	 * the choreography stays a recovery path without it.
+	 * @throws InvalidChoreographyError when the tree a choreography function returns fails the check of the constructor.
 	 */
 	recover(options: { name: string }): Promise<AuthDanceResponseState> {
 		return this.#guard("recover", async () => {
 			if (!this.#options.components[options.name]) {
 				throw new UnknownComponentError(options.name);
 			}
-			const recovery = this.#requireRecoveryChoreography(options.name);
+			const recovery = await this.#requireRecoveryChoreography(options.name, { path: [] });
 			const expireAt = this.#expireAt(this.#options.durations?.recover);
 			const state: AuthDanceStateRecover = {
 				id: ksuid("st_"),
@@ -2064,6 +2252,7 @@ export class AuthDanceApi {
 	 * @returns The encrypted state, the prompt of the channel, and the moment the state expires.
 	 * @throws InvalidAccessTokenError, SessionNotFoundError or IdentityNotFoundError when the token resolves to nothing.
 	 * @throws RateLimitedError when the `manage` bucket of the session is empty.
+	 * @throws FlowDisabledError when the choreography function returns `false` for a subscribe.
 	 * @throws ChannelAlreadySubscribedError when the identity already carries that channel.
 	 * @throws UnknownChannelError when `options.channels` declares no channel of that name.
 	 * @throws FreshSignInRequiredError when the sign-in is older than the elevated window.
@@ -2072,6 +2261,7 @@ export class AuthDanceApi {
 		return this.#guard("subscribe", async () => {
 			const { session, identity, authTime } = await this.#unrollAccessToken(options.access_token);
 			await this.#consumeRateLimit("manage", `session:${session.id}`);
+			await this.#requireFlow("subscribe", identity);
 			if (identity.components.some((c) => c.kind === "channel" && c.component === options.name)) {
 				throw new ChannelAlreadySubscribedError(options.name);
 			}
@@ -2114,6 +2304,7 @@ export class AuthDanceApi {
 	 * @returns The encrypted state, a confirmation prompt, and the moment the state expires.
 	 * @throws InvalidAccessTokenError, SessionNotFoundError or IdentityNotFoundError when the token resolves to nothing.
 	 * @throws RateLimitedError when the `manage` bucket of the session is empty.
+	 * @throws FlowDisabledError when the choreography function returns `false` for an unsubscribe.
 	 * @throws ChannelNotSubscribedError when the identity carries no such channel.
 	 * @throws UnknownChannelError when `options.channels` declares no channel of that name.
 	 * @throws FreshSignInRequiredError when the sign-in is older than the elevated window.
@@ -2124,6 +2315,7 @@ export class AuthDanceApi {
 		return this.#guard("unsubscribe", async () => {
 			const { session, identity, authTime } = await this.#unrollAccessToken(options.access_token);
 			await this.#consumeRateLimit("manage", `session:${session.id}`);
+			await this.#requireFlow("unsubscribe", identity);
 			if (!identity.components.some((c) => c.kind === "channel" && c.component === options.name)) {
 				throw new ChannelNotSubscribedError(options.name);
 			}
@@ -2131,7 +2323,8 @@ export class AuthDanceApi {
 				throw new UnknownChannelError(options.name);
 			}
 			this.#requireFreshSignIn(authTime);
-			if (!this.#isChoreographyCompletableWithout(identity, this.#removalCollateral(identity, options.name, "channel").components)) {
+			const collateral = this.#removalCollateral(identity, options.name, "channel");
+			if (!(await this.#isChoreographyCompletableWithout("unsubscribe", identity, collateral.components))) {
 				throw new WouldLockOutError(options.name);
 			}
 			const expireAt = this.#expireAt(this.#options.durations?.unsubscribe);
@@ -2160,12 +2353,14 @@ export class AuthDanceApi {
 	 * @returns The encrypted state, a confirmation prompt, and the moment the state expires.
 	 * @throws InvalidAccessTokenError, SessionNotFoundError or IdentityNotFoundError when the token resolves to nothing.
 	 * @throws RateLimitedError when the `manage` bucket of the session is empty.
+	 * @throws FlowDisabledError when the choreography function returns `false` for a delete.
 	 * @throws FreshSignInRequiredError when the sign-in is older than the elevated window.
 	 */
 	delete(options: { access_token: string }): Promise<AuthDanceResponseState> {
 		return this.#guard("delete", async () => {
-			const { session, authTime } = await this.#unrollAccessToken(options.access_token);
+			const { session, identity, authTime } = await this.#unrollAccessToken(options.access_token);
 			await this.#consumeRateLimit("manage", `session:${session.id}`);
+			await this.#requireFlow("delete", identity);
 			this.#requireFreshSignIn(authTime);
 			const expireAt = this.#expireAt(this.#options.durations?.delete);
 			const state: AuthDanceStateDelete = {
@@ -2198,6 +2393,7 @@ export class AuthDanceApi {
 	 * @throws InvalidStateError when the state does not decrypt, carries no expiry, or no longer matches the schema.
 	 * @throws RateLimitedError when the `send` bucket of the subject is empty, or the `recipient` bucket of the
 	 * recipient. The `recipient` bucket counts every message to one recipient, across states and identities.
+	 * @throws FlowDisabledError when the choreography function returns `false` for the flow of the state.
 	 * @throws InvalidStateForFlowError when the flow holds nothing to deliver, for example a delete waiting on its
 	 * confirmation, or an enroll that has not collected its value yet.
 	 * @throws ComponentNotInChoreographyError when `name` is not a component the current step offers.
@@ -2216,7 +2412,7 @@ export class AuthDanceApi {
 	async #sendPrompt(options: { name: string; locale: string; state: string }): Promise<AuthDanceResponseResult> {
 		const { state } = await this.#decryptState(options.state);
 		await this.#consumeRateLimit("send", this.#stateSubject(state));
-		const { authComponent, ctx } = this.#awaitsValidation(state)
+		const { authComponent, ctx } = (await this.#awaitsValidation(state))
 			? await this.#resolveValidationSend(state, options.name)
 			: await this.#resolvePromptSend(state, options.name);
 		if (!authComponent.sendPrompt) {
@@ -2238,13 +2434,14 @@ export class AuthDanceApi {
 		name: string,
 	): Promise<{ authComponent: AuthDanceComponent; ctx: AuthDanceComponentContext }> {
 		if (state.kind === "sign-in") {
-			const { choreographyComponent, authComponent } = this.#resolveStep(this.#options.choreography, state.path, name);
 			const identity = state.identityId ? await this.#options.storage.getIdentity(state.identityId) : undefined;
-			return { authComponent, ctx: this.#signInContext(state, choreographyComponent.component, identity!) };
+			const choreography = await this.#policy({ flow: "sign-in", path: state.path, identity });
+			const { choreographyComponent, authComponent } = this.#resolveStep(choreography, state.path, name);
+			return { authComponent, ctx: this.#signInContext(state, choreographyComponent.component, identity) };
 		}
 		if (state.kind === "sign-up") {
-			const path = this.#signUpPath(state);
-			const { choreographyComponent, authComponent } = this.#resolveStep(this.#options.choreography, path, name);
+			const { path, choreography } = await this.#signUpWalk(state);
+			const { choreographyComponent, authComponent } = this.#resolveStep(choreography, path, name);
 			return { authComponent, ctx: this.#signUpContext(state, choreographyComponent.component) };
 		}
 		if (state.kind === "subscribe") {
@@ -2258,7 +2455,7 @@ export class AuthDanceApi {
 			}
 			const identity = await this.#recoverIdentity(state);
 			const { choreographyComponent, authComponent } = this.#resolveStep(
-				this.#requireRecoveryChoreography(state.component),
+				await this.#requireRecoveryChoreography(state.component, { path: state.path, identity }),
 				state.path,
 				name,
 			);
@@ -2302,8 +2499,10 @@ export class AuthDanceApi {
 	 * @throws InvalidPromptValueError when a sign-in step rejects the value. A step rejects every answer other than
 	 * `true` or the id of a stored identity.
 	 * @throws InvalidValidationValueError when a verification rejects the value.
-	 * @throws InvalidChoreographyError when `options.choreography` changed after the constructor checked it, and the
-	 * completed path has no step that proves control.
+	 * @throws FlowDisabledError when the choreography function returns `false` for the flow of the state.
+	 * @throws InvalidChoreographyError when the tree a choreography function returns fails the check of the constructor,
+	 * or when `options.choreography` changed after the constructor checked it, and the completed path has no step that
+	 * proves control.
 	 * @throws IdentityNotResolvedError when no step has resolved an identity and the value resolves none either.
 	 * @throws IdentityMismatchError when two components of one dance resolve two different identities.
 	 * @throws ComponentAlreadyCollectedError when the step already holds a confirmed value.
@@ -2343,6 +2542,7 @@ export class AuthDanceApi {
 	 * @returns The state and the prompt of the step before.
 	 * @throws InvalidStateError when the state does not decrypt, carries no expiry, or no longer matches the schema.
 	 * @throws NoPreviousStepError when the dance is on its first prompt, or the flow is one confirmation.
+	 * @throws FlowDisabledError when the choreography function returns `false` for the flow of the state.
 	 * @throws SessionNotFoundError or IdentityNotFoundError when the session or the identity the state names is gone.
 	 */
 	back(options: { state: string }): Promise<AuthDanceResponseState> {
@@ -2355,13 +2555,13 @@ export class AuthDanceApi {
 			// The first prompt of the step reads no round in progress.
 			delete state.followUp;
 		} else {
-			this.#undo(state);
+			await this.#undo(state);
 		}
 		return this.#stepResponse(state, expireAt);
 	}
 
 	// Takes back the last step of the flow, the way the matching branch of a submit took it forward.
-	#undo(state: AuthDanceState): void {
+	async #undo(state: AuthDanceState): Promise<void> {
 		switch (state.kind) {
 			case "sign-in":
 				if (this.#popStep(state) === undefined) {
@@ -2370,7 +2570,7 @@ export class AuthDanceApi {
 				this.#dropIdentityPast(state);
 				return;
 			case "sign-up":
-				this.#undoSignUp(state);
+				await this.#undoSignUp(state);
 				return;
 			case "enroll":
 				// The collected value waits for its validation. A confirmed one completes the flow.
@@ -2406,16 +2606,16 @@ export class AuthDanceApi {
 		}
 	}
 
-	// A sign-up keeps no path: #signUpPath walks the confirmed records. A record that waits for its validation drops.
+	// A sign-up keeps no path: #signUpWalk walks the confirmed records. A record that waits for its validation drops.
 	// Otherwise the last step the owner answered goes back to its validation, or drops when it has none.
-	#undoSignUp(state: AuthDanceStateSignUp): void {
-		const pending = this.#signUpPending(state);
+	async #undoSignUp(state: AuthDanceStateSignUp): Promise<void> {
+		const pending = await this.#signUpPending(state);
 		if (pending !== undefined) {
 			this.#dropCollected(state, pending);
 			return;
 		}
 		// A step whose record came from another step was never answered: the walk went past it.
-		const answered = this.#signUpPath(state).findLast(
+		const answered = (await this.#signUpWalk(state)).path.findLast(
 			(name) => !state.components.some((c) => c.kind !== "channel" && c.component === name && c.linkedTo?.length),
 		);
 		if (answered === undefined) {
@@ -2472,31 +2672,36 @@ export class AuthDanceApi {
 			expireAt,
 		});
 		switch (state.kind) {
-			case "sign-in":
-				return this.#promptResponse(state, this.#nextMove(this.#options.choreography, state.path), expireAt, "sign-in");
+			case "sign-in": {
+				// The step that resolved the identity can be the one that #undo took back.
+				const identity = state.identityId ? await this.#options.storage.getIdentity(state.identityId) : undefined;
+				const choreography = await this.#policy({ flow: "sign-in", path: state.path, identity });
+				return this.#promptResponse(state, this.#nextMove(choreography, state.path), expireAt, "sign-in");
+			}
 			case "sign-up": {
-				const pending = this.#signUpPending(state);
+				const pending = await this.#signUpPending(state);
 				if (pending !== undefined) {
 					const { ctx, verificationAuthDanceComponent } = await this.#resolveVerification(state, pending);
 					return respond(await verificationAuthDanceComponent.getPrompt(ctx));
 				}
-				return this.#promptResponse(state, this.#nextMove(this.#options.choreography, this.#signUpPath(state)), expireAt, "sign-up");
+				const { path, choreography } = await this.#signUpWalk(state);
+				return this.#promptResponse(state, this.#nextMove(choreography, path), expireAt, "sign-up");
 			}
 			case "enroll": {
-				if (this.#awaitsValidation(state)) {
+				if (await this.#awaitsValidation(state)) {
 					const { ctx, verificationAuthDanceComponent } = await this.#resolveEnrollVerification(state);
 					return respond(await verificationAuthDanceComponent.getPrompt(ctx));
 				}
-				const { identity } = await this.#getSessionAndIdentity(state.sessionId);
+				const { identity } = await this.#stateIdentity(state);
 				return respond(await this.#requireComponent(state.component).getPrompt(this.#enrollContext(state, identity)));
 			}
 			case "rotate": {
 				// Serves both rounds: control of the enrolled value, then the proof of the replacement.
-				if (this.#awaitsValidation(state)) {
+				if (await this.#awaitsValidation(state)) {
 					const { ctx, verificationAuthDanceComponent } = await this.#resolveRotateVerification(state);
 					return respond(await verificationAuthDanceComponent.getPrompt(ctx));
 				}
-				const { identity } = await this.#getSessionAndIdentity(state.sessionId);
+				const { identity } = await this.#stateIdentity(state);
 				return respond(await this.#requireComponent(state.component).getPrompt(this.#rotateContext(state, identity)));
 			}
 			case "recover": {
@@ -2505,15 +2710,13 @@ export class AuthDanceApi {
 					return respond(await control.verificationAuthDanceComponent.getPrompt(control.ctx));
 				}
 				if (!state.verified) {
-					return this.#promptResponse(
-						state,
-						this.#nextMove(this.#requireRecoveryChoreography(state.component), state.path),
-						expireAt,
-						"recover",
-					);
+					// The step that resolved the identity can be the one that #undo took back.
+					const known = state.identityId ? await this.#recoverIdentity(state) : undefined;
+					const recovery = await this.#requireRecoveryChoreography(state.component, { path: state.path, identity: known });
+					return this.#promptResponse(state, this.#nextMove(recovery, state.path), expireAt, "recover");
 				}
 				const identity = await this.#recoverIdentity(state);
-				if (this.#awaitsValidation(state)) {
+				if (await this.#awaitsValidation(state)) {
 					const { ctx, verificationAuthDanceComponent } = await this.#resolveRecoverResetVerification(state, identity);
 					return respond(await verificationAuthDanceComponent.getPrompt(ctx));
 				}
@@ -2521,7 +2724,7 @@ export class AuthDanceApi {
 				return respond(await authComponent.getPrompt(ctx));
 			}
 			case "subscribe": {
-				const { identity } = await this.#getSessionAndIdentity(state.sessionId);
+				const { identity } = await this.#stateIdentity(state);
 				if (state.validating) {
 					return respond(
 						await new OtpAuthDanceComponent({ channel: state.channel.component }).getPrompt(this.#subscribeContext(state, identity)),
@@ -2577,7 +2780,7 @@ export class AuthDanceApi {
 		const { state, expireAt } = await this.#decryptState(options.state);
 		// The method consumes the bucket before it reads the value, so a wrong value costs a slot.
 		await this.#consumeRateLimit("verify", this.#stateSubject(state));
-		const response = this.#awaitsValidation(state)
+		const response = (await this.#awaitsValidation(state))
 			? await this.#submitValidationStep(state, expireAt, options)
 			: await this.#submitPromptStep(state, expireAt, options);
 		if (!("state" in response)) {
@@ -2609,11 +2812,12 @@ export class AuthDanceApi {
 	): Promise<AuthDanceResponse> {
 		let advanceOptions = this.#advanceBag(state, expireAt, options);
 		if (state.kind === "sign-in") {
-			const { choreographyComponent, authComponent } = this.#resolveStep(this.#options.choreography, state.path, options.name);
 			const known = state.identityId ? await this.#options.storage.getIdentity(state.identityId) : undefined;
 			if (state.identityId && !known) {
 				throw new IdentityNotFoundError(state.identityId);
 			}
+			const choreography = await this.#policy({ flow: "sign-in", path: state.path, identity: known });
+			const { choreographyComponent, authComponent } = this.#resolveStep(choreography, state.path, options.name);
 			const followUp = await this.#followPrompt(
 				authComponent,
 				choreographyComponent.component,
@@ -2639,7 +2843,7 @@ export class AuthDanceApi {
 				await this.#upgradeIdentity(authComponent, options.value, ctx, identity);
 			}
 			await this.#skipSteps(
-				this.#options.choreography,
+				() => this.#policy({ flow: "sign-in", path: state.path, identity }),
 				state,
 				(name) => this.#proves(name),
 				(name) => this.#signInContext(state, name, identity),
@@ -2651,8 +2855,8 @@ export class AuthDanceApi {
 				path: state.path,
 			};
 		} else if (state.kind === "sign-up") {
-			const path = this.#signUpPath(state);
-			const { choreographyComponent, authComponent } = this.#resolveStep(this.#options.choreography, path, options.name);
+			const { path, choreography } = await this.#signUpWalk(state);
+			const { choreographyComponent, authComponent } = this.#resolveStep(choreography, path, options.name);
 			const ctx = this.#signUpContext(state, choreographyComponent.component);
 			if (state.components.find((c) => c.kind !== "channel" && c.component === choreographyComponent.component)) {
 				throw new ComponentAlreadyCollectedError(choreographyComponent.component);
@@ -2685,7 +2889,7 @@ export class AuthDanceApi {
 				...advanceOptions,
 				identity: ctx.identity!,
 				flow: "sign-up",
-				path: this.#signUpPath(state),
+				path: (await this.#signUpWalk(state)).path,
 				persist: true,
 			};
 		} else if (state.kind === "enroll") {
@@ -2693,7 +2897,7 @@ export class AuthDanceApi {
 			if (state.components.length > 0) {
 				throw new ComponentAlreadyCollectedError(state.component);
 			}
-			const { identity } = await this.#getSessionAndIdentity(state.sessionId);
+			const { identity } = await this.#stateIdentity(state);
 			const authComponent = this.#options.components[state.component];
 			if (!authComponent) {
 				throw new UnknownComponentError(state.component);
@@ -2736,7 +2940,7 @@ export class AuthDanceApi {
 			if (state.components.length > 0) {
 				throw new ComponentAlreadyCollectedError(state.component);
 			}
-			const { identity } = await this.#getSessionAndIdentity(state.sessionId);
+			const { identity } = await this.#stateIdentity(state);
 			const authComponent = this.#options.components[state.component];
 			if (!authComponent) {
 				throw new UnknownComponentError(state.component);
@@ -2778,8 +2982,9 @@ export class AuthDanceApi {
 			if (!state.verified) {
 				// One step of the recovery dance. The first identification resolves the identity, and every later step
 				// must answer for the same one. A step before it proves nothing and resolves nobody.
+				const known = state.identityId ? await this.#recoverIdentity(state) : undefined;
 				const { choreographyComponent, authComponent } = this.#resolveStep(
-					this.#requireRecoveryChoreography(state.component),
+					await this.#requireRecoveryChoreography(state.component, { path: state.path, identity: known }),
 					state.path,
 					options.name,
 				);
@@ -2799,7 +3004,6 @@ export class AuthDanceApi {
 				if (followUp) {
 					return followUp;
 				}
-				const known = state.identityId ? await this.#recoverIdentity(state) : undefined;
 				const identity = await this.#acceptStep(
 					authComponent,
 					name,
@@ -2874,7 +3078,7 @@ export class AuthDanceApi {
 			// Resolve the collateral again against the identity as it stands now. Another flow can change the
 			// identity while the confirmation is outstanding.
 			const collateral = this.#removalCollateral(identity, state.component, "component");
-			if (!this.#isChoreographyCompletableWithout(identity, collateral.components)) {
+			if (!(await this.#isChoreographyCompletableWithout("unenroll", identity, collateral.components))) {
 				throw new WouldLockOutError(state.component);
 			}
 			identity.components = identity.components.filter((c) =>
@@ -2890,7 +3094,7 @@ export class AuthDanceApi {
 		} else if (state.kind === "subscribe") {
 			// Only the recipient is collected here. The one-time code that confirms it goes to the validation
 			// branch, to the record the channel built.
-			const { identity } = await this.#getSessionAndIdentity(state.sessionId);
+			const { identity } = await this.#stateIdentity(state);
 			const channel = this.#options.channels[state.channel.component];
 			if (!channel) {
 				throw new UnknownChannelError(state.channel.component);
@@ -2917,7 +3121,7 @@ export class AuthDanceApi {
 			// Resolve the collateral again against the identity as it stands now, the same way the unenroll branch
 			// above does.
 			const collateral = this.#removalCollateral(identity, state.channel, "channel");
-			if (!this.#isChoreographyCompletableWithout(identity, collateral.components)) {
+			if (!(await this.#isChoreographyCompletableWithout("unsubscribe", identity, collateral.components))) {
 				throw new WouldLockOutError(state.channel);
 			}
 			identity.components = identity.components.filter((c) =>
@@ -2935,7 +3139,7 @@ export class AuthDanceApi {
 			if (options.value !== true) {
 				throw new ConfirmationRequiredError("identity");
 			}
-			const { identity } = await this.#getSessionAndIdentity(state.sessionId);
+			const { identity } = await this.#stateIdentity(state);
 			const sessions = await this.#options.storage.listSession(identity.id);
 			await Promise.all(sessions.map((s) => this.#options.storage.deleteSession(s.id)));
 			await this.#options.storage.deleteIdentity(identity.id);
@@ -2980,7 +3184,7 @@ export class AuthDanceApi {
 			return { authComponent: verificationAuthDanceComponent, ctx };
 		}
 		if (state.kind === "subscribe") {
-			const { identity } = await this.#getSessionAndIdentity(state.sessionId);
+			const { identity } = await this.#stateIdentity(state);
 			return {
 				authComponent: new OtpAuthDanceComponent({ channel: state.channel.component }),
 				ctx: this.#subscribeContext(state, identity),
@@ -3013,7 +3217,7 @@ export class AuthDanceApi {
 				...advanceOptions,
 				identity: ctx.identity!,
 				flow: "sign-up",
-				path: this.#signUpPath(state),
+				path: (await this.#signUpWalk(state)).path,
 				persist: true,
 			};
 		} else if (state.kind === "enroll") {
@@ -3079,7 +3283,7 @@ export class AuthDanceApi {
 				persist: true,
 			};
 		} else if (state.kind === "subscribe") {
-			const { identity } = await this.#getSessionAndIdentity(state.sessionId);
+			const { identity } = await this.#stateIdentity(state);
 			const verified = await new OtpAuthDanceComponent({ channel: state.channel.component }).verifyPrompt(
 				options.value,
 				this.#subscribeContext(state, identity),

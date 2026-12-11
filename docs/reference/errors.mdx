@@ -55,13 +55,14 @@ The HTTP layer answers 429 for `RATE_LIMITED`, and 500 for every other code. A b
 | `COMPONENT_NOT_VERIFIABLE` | `ComponentNotVerifiableError` | The flow needs proof of a value, and the component declares no `verificationComponent`. |
 | `COMPONENT_NOT_SENDABLE` | `ComponentNotSendableError` | The component declares no `sendPrompt`, or it produced no message. |
 | `COMPONENT_NOT_RECOVERABLE` | `ComponentNotRecoverableError` | `recovery` marks the component `false`, or no path stays a recovery path without it. |
-| `INVALID_CHOREOGRAPHY` | `InvalidChoreographyError` | A path of the choreography or of a recovery entry has no step that proves control, or a recovery entry is not valid. |
+| `INVALID_CHOREOGRAPHY` | `InvalidChoreographyError` | A path of the choreography or of a recovery entry has no step that proves control, or a recovery entry is not valid. Also a choreography function that returned no tree. |
 | `CHOREOGRAPHY_EMPTY` | `ChoreographyEmptyError` | A sign-in or a sign-up found no first step. |
 
 ## Flows
 
 | Code | Class | When |
 | ---- | ----- | ---- |
+| `FLOW_DISABLED` | `FlowDisabledError` | The choreography function returned `false` for the flow. The start of the flow answers this code, and so does each later step of a dance that started before. |
 | `COMPONENT_ALREADY_ENROLLED` | `ComponentAlreadyEnrolledError` | `enroll` named a component the identity holds. |
 | `COMPONENT_NOT_ENROLLED` | `ComponentNotEnrolledError` | `unenroll` or `rotate` named a component the identity does not hold. |
 | `COMPONENT_ALREADY_COLLECTED` | `ComponentAlreadyCollectedError` | The flow already collected a value for this component, for example in the replay of an earlier state. |

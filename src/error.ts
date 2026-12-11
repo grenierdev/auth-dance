@@ -153,7 +153,8 @@ export class ComponentNotRecoverableError extends AuthDanceError {
 /**
  * The choreography, or a recovery choreography, declares a path the library refuses to run: a path with no step that
  * proves control, or with a step that proves control before the first identification. The constructor raises it. A
- * sign-in or a sign-up also raises it before it mints tokens on a path with no step that proves control.
+ * sign-in or a sign-up also raises it before it mints tokens on a path with no step that proves control. A flow raises
+ * it for a tree that a choreography function returns, and when that function returns no tree.
  */
 export class InvalidChoreographyError extends AuthDanceError {
 	/** The app layer answers HTTP 500 with `{"error":"INVALID_CHOREOGRAPHY"}`. */
@@ -166,6 +167,14 @@ export class ChoreographyEmptyError extends AuthDanceError {
 }
 
 // Flow
+/**
+ * The function in `AuthDanceApiOptions.choreography` returned `false` for the flow, so the flow does not run. The
+ * start of the flow raises it, and so does each later step of a dance that started before.
+ */
+export class FlowDisabledError extends AuthDanceError {
+	/** The app layer answers HTTP 500 with `{"error":"FLOW_DISABLED"}`. */
+	readonly code: "FLOW_DISABLED" = "FLOW_DISABLED";
+}
 /** `enroll` named a component the identity already holds. */
 export class ComponentAlreadyEnrolledError extends AuthDanceError {
 	/** The app layer answers HTTP 500 with `{"error":"COMPONENT_ALREADY_ENROLLED"}`. */
@@ -293,6 +302,7 @@ export const Errors = {
 	COMPONENT_NOT_SENDABLE: ComponentNotSendableError,
 	COMPONENT_NOT_VERIFIABLE: ComponentNotVerifiableError,
 	CONFIRMATION_REQUIRED: ConfirmationRequiredError,
+	FLOW_DISABLED: FlowDisabledError,
 	FRESH_SIGN_IN_REQUIRED: FreshSignInRequiredError,
 	IDENTITY_MISMATCH: IdentityMismatchError,
 	IDENTITY_NOT_FOUND: IdentityNotFoundError,

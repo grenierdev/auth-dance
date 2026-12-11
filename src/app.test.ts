@@ -144,6 +144,16 @@ describe("App", () => {
 		deepEqual(result3.identity.id, identity.id);
 	});
 
+	it("should answer FLOW_DISABLED for a flow the choreography function disables", async () => {
+		const closed = client(
+			createAuthDance({ api: { ...apiOptions, choreography: ({ flow }) => flow !== "sign-up" && sequence("email", "password") } }),
+		);
+		deepEqual(await closed("/sign-up"), [500, { error: "FLOW_DISABLED" }]);
+		const [status, started] = await closed("/sign-in");
+		deepEqual(status, 200);
+		deepEqual(started.prompt.type, "email");
+	});
+
 	it("should not sign-in with a wrong challenge", async () => {
 		await seedIdentity({ name: "John Doe" }, async (seed) => [
 			...(await email.getIdentityComponent("email", "john.doe@example.com", true)),

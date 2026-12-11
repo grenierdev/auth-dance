@@ -85,7 +85,7 @@ A step proves control when an accepted value shows that the owner holds the fact
 
 So `choice("email", "passkey")` fails at startup: the path that holds only `email` proves nothing. To sign in by email address and code, write `sequence("email", "otp")`, with an email component whose `challenge` option is `"otp"`.
 
-The constructor also raises `UnknownComponentError` for a step that `components` does not declare. A sign-in and a sign-up check the proof rule again before they mint tokens, in case the choreography object changed after the start.
+The constructor also raises `UnknownComponentError` for a step that `components` does not declare. A sign-in and a sign-up check the proof rule again before they mint tokens, in case the choreography object changed after the start. A tree that a function returns gets the same checks when a flow first uses it. See [A function in place of the tree](#a-function-in-place-of-the-tree).
 
 ## Prompts
 
@@ -103,6 +103,70 @@ A component can set `skippable: true` and declare `skipPrompt`. When `skipPrompt
 The library skips a step only when the next step is one component, never a choice. It skips only after a step of the path proved control, so the prompts tell nothing about the identity to a person who only knows an email address. A sign-up does not use `skipPrompt`.
 
 A sign-up skips a step that an earlier step of the same sign-up already proved. With `sequence("email", "otp")` and `challenge: "otp"`, the code that proves the email address also confirms the `otp` challenge, so the sign-up sends one code and does not ask for the `otp` step. A sign-in still asks for it.
+
+## A function in place of the tree
+
+`choreography` can be a function. The library calls it each time a flow reads the policy. The function returns the tree for the dance in progress, or `false` to disable the flow. The function gets an `AuthDanceChoreographyContext`:
+
+- `flow`: the flow that asks. It is one of the nine flows: `sign-in`, `sign-up`, `enroll`, `unenroll`, `rotate`, `recover`, `subscribe`, `unsubscribe` or `delete`.
+- `path`: the steps already done. A sign-up counts a step only once its value is confirmed. A recover gives the steps of its recovery dance. Every other flow gives an empty path.
+- `identity`: the identity as it stands. A sign-in and a recover give it after a step resolves it. A sign-up gives the identity it builds, and a record with `confirmed: false` is a value that the owner did not prove yet. Every other flow gives the identity behind the access token.
+
+### Disable a flow
+
+A flow that gets `false` raises `FlowDisabledError`, and the HTTP layer answers `FLOW_DISABLED`. The start of the flow raises it, and so does each later step of a dance that started before. For example, a deployment with no registration and no deletion:
+
+```ts
+import { sequence } from "auth-dance";
+
+const tree = sequence("email", "password");
+
+createAuthDance({
+	api: {
+		choreography: ({ flow }) => flow !== "sign-up" && flow !== "delete" && tree,
+		// ...
+	},
+});
+```
+
+An enroll, a rotate, a subscribe and a delete walk no tree. They read only whether the answer is `false`. A function that returns `false` for `recover` disables every recovery, an entry of `recovery` included.
+
+The function can disable a flow for one identity. In this example, a suspended identity no longer signs in, and it learns that only after its password:
+
+```ts
+choreography: ({ flow, path, identity }) =>
+	!(flow === "sign-in" && path.includes("password") && identity?.data?.suspended) && tree,
+```
+
+### A tree for each owner
+
+The function can return a different tree for each dance. For example, the addresses of one domain sign in with a passkey, and every other address signs in with a password:
+
+```ts
+const staff = sequence("email", "passkey");
+const everyone = sequence("email", "password");
+
+createAuthDance({
+	api: {
+		choreography: ({ identity }) => {
+			const address = identity?.components.find((c) => c.kind === "identification" && c.component === "email");
+			return address?.kind === "identification" && address.identification.endsWith("@example.com") ? staff : everyone;
+		},
+		// ...
+	},
+});
+```
+
+Before the address, the function gets no identity and returns `everyone`. After the address, it returns the tree of the domain, and the next prompt is the passkey.
+
+The other flows read the tree for the identity. An unenroll and an unsubscribe check the lock-out rule against it, so in the example an owner on the staff can remove the password and cannot remove the passkey. A recover derives the recovery dance from it, so when the tree of the identity holds no password, the password is not recoverable for that identity.
+
+### Rules
+
+- The constructor cannot read a function. A flow checks each tree that the function returns the same way the constructor checks a tree: each step is declared, and each complete path proves control at or after its first identification. It keeps the result for each tree object, so do not change a tree after you return it. Return the same tree object when the policy is the same, as the examples do.
+- The state holds only the names of the steps already done. The tree that the function returns must keep these steps as the start of a path, or the library raises `ComponentNotInChoreographyError`. In the example, `email` is the first step of both trees.
+- An answer that changes with the records of an identity tells something to each person who knows the address: the next prompt, or that the flow is disabled for that identity. Before a step proves control, change the answer only on what the address itself tells, its domain for example.
+- The library can call the function more than one time for one request. Keep it fast, and keep what it reads from a slow store.
 
 ## Smaller trees
 

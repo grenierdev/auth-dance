@@ -22,6 +22,8 @@ The state machine runs nine flows. You write none of them. Three read the choreo
 
 Every flow starts with one call that returns the first prompt, an encrypted state, and the moment the state expires. The client then answers prompts until the flow ends. See [The prompt loop](/docs/concepts/prompt-loop).
 
+A deployment can disable any of the nine flows: `choreography` can be a function that returns `false` for a flow, and that flow then raises `FlowDisabledError`. See [Disable a flow](/docs/concepts/choreography#disable-a-flow).
+
 A flow that needs a session takes an access token that holds the `account` scope. A flow that needs a fresh sign-in refuses a session whose sign-in is older than `durations.elevated`, 300 seconds by default, with `FreshSignInRequiredError`. A refresh keeps the `auth_time` of the sign-in, so a refresh never opens the window again. The owner signs in again.
 
 ## Sign-in

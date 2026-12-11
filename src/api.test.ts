@@ -12,13 +12,15 @@ import {
 	AuthDanceApi,
 	type AuthDanceApiHooks,
 	type AuthDanceApiOptions,
+	type AuthDanceChoreographyContext,
+	type AuthDanceChoreographyFlow,
 	type AuthDanceHookErrorEvent,
 	type AuthDanceIdentityEvent,
 	type AuthDanceSessionEvent,
 	REFRESH_TOKEN_TYPE,
 } from "./api.ts";
 import type { AuthDanceChannel } from "./channel.ts";
-import { choice, sequence } from "./choreography.ts";
+import { type AuthDanceChoreography, choice, sequence } from "./choreography.ts";
 import type { AuthDanceComponent, AuthDanceComponentContext } from "./component.ts";
 import { EmailAuthDanceComponent } from "./components/email.ts";
 import { OtpAuthDanceComponent } from "./components/otp.ts";
@@ -2422,6 +2424,365 @@ describe("Api", () => {
 				(await storage.listSession(signedIn.identity.id)).map((s) => s.id),
 				[grant.id],
 			);
+		});
+	});
+
+	describe("choreography function", () => {
+		// An account at the identity provider of one organization. The step proves control, and names the identity the
+		// provider vouches for when the owner gives the code of the provider.
+		function ssoComponent(identityId: () => string): AuthDanceComponent {
+			return {
+				kind: "identification",
+				verifiable: false,
+				proves: true,
+				getPrompt: async (ctx) => ({ kind: "input", name: ctx.name, type: "oauth2", sendable: false }),
+				getIdentityComponent: async (component, _value, confirmed) => [
+					{ kind: "identification", component, identification: "sub-ada", confirmed },
+				],
+				verifyPrompt: async (value) => (value === "provider-code" ? identityId() : false),
+			};
+		}
+
+		// Ada works at an organization that signs in through its own identity provider.
+		async function ada(): Promise<AuthDanceIdentity> {
+			return seedIdentity({ name: "Ada" }, async (seed) => [
+				...(await email.getIdentityComponent("email", "ada@acme.example", true)),
+				...(await password.getIdentityComponent("password", "foo", true, seed("password"))),
+				{ kind: "identification", component: "sso:acme", identification: "sub-ada", confirmed: true },
+			]);
+		}
+
+		// The domain of the address decides the policy: the organization goes to its identity provider.
+		function byDomain({ identity }: AuthDanceChoreographyContext): AuthDanceChoreography {
+			const address = identity?.components.find((c) => c.kind === "identification" && c.component === "email");
+			return address?.kind === "identification" && address.identification.endsWith("@acme.example")
+				? sequence("email", "sso:acme")
+				: sequence("email", "password");
+		}
+
+		async function signInAsAda(api: AuthDanceApi): Promise<AuthDanceResponseTokens> {
+			const result1 = await api.signIn();
+			const result2 = await api.submitPrompt({ name: "email", value: "ada@acme.example", state: result1.state });
+			ok("state" in result2);
+			ok(result2.prompt.kind === "input" && result2.prompt.name === "sso:acme");
+			const result3 = await api.submitPrompt({ name: "sso:acme", value: "provider-code", state: result2.state });
+			ok("tokens" in result3);
+			return result3;
+		}
+
+		// The function of a deployment that disables the flows in `disabled`.
+		function without(disabled: Set<string>): (context: AuthDanceChoreographyContext) => AuthDanceChoreography | false {
+			return ({ flow }) => !disabled.has(flow) && sequence("email", "password");
+		}
+
+		it("should hand the flow, the path and the identity to the function", async () => {
+			await johnDoe();
+			const contexts: AuthDanceChoreographyContext[] = [];
+			const api = new AuthDanceApi({
+				...apiOptions,
+				choreography: (context) => {
+					contexts.push({ ...context, path: [...context.path] });
+					// The path is a copy. A change to it does not reach the state.
+					context.path.push("tampered");
+					return sequence("email", "password");
+				},
+			});
+			// The constructor reads no function.
+			deepEqual(contexts, []);
+			const { identity } = await signInAsJohnDoe(api);
+			deepEqual(contexts[0], { flow: "sign-in", path: [] });
+			ok(contexts.some((c) => c.path.join() === "email" && c.identity?.id === identity.id));
+			ok(contexts.every((c) => c.flow === "sign-in"));
+		});
+
+		it("should route an identity to the step the function picks after the address", async () => {
+			await johnDoe();
+			const identity = await ada();
+			const api = new AuthDanceApi({
+				...apiOptions,
+				choreography: byDomain,
+				components: { email, password, "sso:acme": ssoComponent(() => identity.id) },
+			});
+			const result1 = await api.signIn();
+			const result2 = await api.submitPrompt({ name: "email", value: "ada@acme.example", state: result1.state });
+			ok("state" in result2);
+			ok(result2.prompt.kind === "input" && result2.prompt.name === "sso:acme");
+			// The password of the identity goes to the step of the provider, which refuses it.
+			await rejects(() => api.submitPrompt({ name: "password", value: "foo", state: result2.state }), isCode("INVALID_PROMPT_VALUE"));
+			// A step back asks the function again, for the path as it stands.
+			const back = await api.back({ state: result2.state });
+			ok(back.prompt.kind === "input" && back.prompt.name === "email");
+			const result3 = await api.submitPrompt({ name: "sso:acme", value: "provider-code", state: result2.state });
+			ok("tokens" in result3);
+			deepEqual(result3.identity.id, identity.id);
+			// An address outside the organization keeps the password.
+			await signInAsJohnDoe(api);
+		});
+
+		it("should sign up through the branch the function picks once the address is proven", async () => {
+			const contexts: AuthDanceChoreographyContext[] = [];
+			const api = new AuthDanceApi({
+				...apiOptions,
+				choreography: (context) => {
+					contexts.push(structuredClone(context));
+					return byDomain(context);
+				},
+				components: { email, password, otp, "sso:acme": ssoComponent(() => "") },
+			});
+			const result1 = await api.signUp();
+			const result2 = await api.submitPrompt({ name: "email", value: "ada@acme.example", state: result1.state });
+			ok("state" in result2);
+			await api.sendPrompt({ name: "email", locale: "en", state: result2.state });
+			const code = channelEmail.messages.at(-1)!.content["text/x-code"];
+			const result3 = await api.submitPrompt({ name: "email", value: code, state: result2.state });
+			ok("state" in result3);
+			ok(result3.prompt.kind === "input" && result3.prompt.name === "sso:acme");
+			const result4 = await api.submitPrompt({ name: "sso:acme", value: "provider-code", state: result3.state });
+			ok("tokens" in result4);
+			const identity = await storage.getIdentity(result4.identity.id);
+			ok(identity?.components.some((c) => c.kind === "identification" && c.component === "sso:acme" && c.confirmed));
+			ok(!identity?.components.some((c) => c.component === "password"));
+			// Before its code, the function sees the address as a claim.
+			ok(
+				contexts.some(
+					(c) => c.flow === "sign-up" && c.path.length === 0 && c.identity?.components.some((r) => r.component === "email" && !r.confirmed),
+				),
+			);
+		});
+
+		it("should check each tree the function returns", async () => {
+			const cases: Array<[unknown, string]> = [
+				[sequence("email"), "INVALID_CHOREOGRAPHY"],
+				[sequence("password", "email"), "INVALID_CHOREOGRAPHY"],
+				[sequence("email", "nothing"), "UNKNOWN_COMPONENT"],
+				[undefined, "INVALID_CHOREOGRAPHY"],
+				[true, "INVALID_CHOREOGRAPHY"],
+			];
+			for (const [tree, code] of cases) {
+				const api = new AuthDanceApi({ ...apiOptions, choreography: () => tree as AuthDanceChoreography });
+				await rejects(() => api.signIn(), isCode(code));
+			}
+		});
+
+		it("should check a tree object one time", async () => {
+			await johnDoe();
+			const tree = sequence("email", "password");
+			let proofs = 0;
+			const counted: AuthDanceComponent = {
+				kind: "challenge",
+				verifiable: false,
+				get proves() {
+					proofs++;
+					return true;
+				},
+				getPrompt: (ctx) => password.getPrompt(ctx),
+				getIdentityComponent: (...args) => password.getIdentityComponent(...args),
+				verifyPrompt: (value, ctx) => password.verifyPrompt(value, ctx),
+			};
+			const api = new AuthDanceApi({ ...apiOptions, choreography: () => tree, components: { email, password: counted } });
+			await api.signIn();
+			const afterFirst = proofs;
+			ok(afterFirst > 0);
+			await api.signIn();
+			deepEqual(proofs, afterFirst);
+		});
+
+		it("should refuse a step when the tree no longer holds the steps already done", async () => {
+			await johnDoe();
+			const api = new AuthDanceApi({
+				...apiOptions,
+				choreography: ({ path }) => (path.length === 0 ? sequence("email", "password") : sequence("email2", "password")),
+			});
+			const result1 = await api.signIn();
+			await rejects(
+				() => api.submitPrompt({ name: "email", value: "john.doe@example.com", state: result1.state }),
+				isCode("COMPONENT_NOT_IN_CHOREOGRAPHY"),
+			);
+		});
+
+		it("should check a removal against the tree of the identity", async () => {
+			const identity = await ada();
+			const api = new AuthDanceApi({
+				...apiOptions,
+				choreography: byDomain,
+				components: { email, password, "sso:acme": ssoComponent(() => identity.id) },
+			});
+			const { tokens } = await signInAsAda(api);
+			// The organization signs in through its provider, so the identity needs no password.
+			const removal = await api.unenroll({ name: "password", access_token: tokens.access_token });
+			ok(removal.prompt.kind === "input" && removal.prompt.type === "confirmation");
+			ok("success" in (await api.submitPrompt({ name: "password", value: true, state: removal.state })));
+			await rejects(() => api.unenroll({ name: "sso:acme", access_token: tokens.access_token }), isCode("WOULD_LOCK_OUT"));
+		});
+
+		it("should derive the recovery from the tree of the identity", async () => {
+			await johnDoe();
+			await ada();
+			const api = new AuthDanceApi({
+				...apiOptions,
+				choreography: byDomain,
+				components: { email, password, "sso:acme": ssoComponent(() => "") },
+			});
+			async function proveInbox(address: string): Promise<() => Promise<unknown>> {
+				const result1 = await api.recover({ name: "password" });
+				ok(result1.prompt.kind === "input" && result1.prompt.name === "email");
+				const result2 = await api.submitPrompt({ name: "email", value: address, state: result1.state });
+				ok("state" in result2);
+				await api.sendPrompt({ name: "email", locale: "en", state: result2.state });
+				const code = channelEmail.messages.at(-1)!.content["text/x-code"];
+				return () => api.submitPrompt({ name: "email", value: code, state: result2.state });
+			}
+			// Once the address is proven, the tree of the organization holds no password to recover.
+			await rejects(await proveInbox("ada@acme.example"), isCode("COMPONENT_NOT_RECOVERABLE"));
+			// An address outside the organization recovers its password.
+			const result3 = (await (await proveInbox("john.doe@example.com"))()) as AuthDanceResponseState;
+			ok(result3.prompt.kind === "input" && result3.prompt.name === "password");
+		});
+
+		it("should disable the flow the function returns false for, and no other", async () => {
+			await johnDoe();
+			const { tokens } = await signInAsJohnDoe(api);
+			const access_token = tokens.access_token;
+			const starts: Record<AuthDanceChoreographyFlow, (on: AuthDanceApi) => Promise<unknown>> = {
+				"sign-in": (on) => on.signIn(),
+				"sign-up": (on) => on.signUp(),
+				enroll: (on) => on.enroll({ name: "email2", access_token }),
+				unenroll: (on) => on.unenroll({ name: "password", access_token }),
+				rotate: (on) => on.rotate({ name: "password", access_token }),
+				recover: (on) => on.recover({ name: "password" }),
+				subscribe: (on) => on.subscribe({ name: "sms", access_token }),
+				unsubscribe: (on) => on.unsubscribe({ name: "sms", access_token }),
+				delete: (on) => on.delete({ access_token }),
+			};
+			const flows = Object.keys(starts) as AuthDanceChoreographyFlow[];
+			for (const disabled of flows) {
+				const asked = new Set<string>();
+				const api = new AuthDanceApi({
+					...apiOptions,
+					// One session starts every management flow nine times.
+					limits: { identity: { manage: { limit: 100, window: 300 } } },
+					choreography: (context) => {
+						asked.add(context.flow);
+						return without(new Set([disabled]))(context);
+					},
+				});
+				for (const flow of flows) {
+					const failure = await starts[flow](api).then(
+						() => undefined,
+						(error) => (error instanceof AuthDanceError ? error.code : String(error)),
+					);
+					deepEqual(failure === "FLOW_DISABLED", flow === disabled, `${flow} with ${disabled} disabled: ${failure}`);
+				}
+				// Each flow asks under its own name, a flow that walks no tree included.
+				deepEqual([...asked].sort(), [...flows].sort());
+			}
+		});
+
+		it("should run every flow of a tree, which disables none", async () => {
+			await johnDoe();
+			const { tokens } = await signInAsJohnDoe(api);
+			const started = await api.delete({ access_token: tokens.access_token });
+			ok(started.prompt.kind === "input" && started.prompt.type === "confirmation");
+			ok("state" in (await api.signUp()));
+		});
+
+		it("should stop a dance in progress once the function returns false for its flow", async () => {
+			await johnDoe();
+			const disabled = new Set<string>();
+			const api = new AuthDanceApi({ ...apiOptions, choreography: without(disabled) });
+			const { tokens, identity } = await signInAsJohnDoe(api);
+			const access_token = tokens.access_token;
+
+			const signIn = await api.signIn();
+			const signUp = await api.signUp();
+			const recover = await api.recover({ name: "password" });
+			const enroll = await api.enroll({ name: "email2", access_token });
+			const rotate = await api.rotate({ name: "password", access_token });
+			const subscribe = await api.subscribe({ name: "sms", access_token });
+			const remove = await api.delete({ access_token });
+			for (const flow of ["sign-in", "sign-up", "recover", "enroll", "rotate", "subscribe", "delete"]) {
+				disabled.add(flow);
+			}
+			const address = "john.doe@example.com";
+			await rejects(() => api.submitPrompt({ name: "email", value: address, state: signIn.state }), isCode("FLOW_DISABLED"));
+			await rejects(() => api.sendPrompt({ name: "email", locale: "en", state: signIn.state }), isCode("FLOW_DISABLED"));
+			await rejects(() => api.submitPrompt({ name: "email", value: "jane@example.com", state: signUp.state }), isCode("FLOW_DISABLED"));
+			await rejects(() => api.submitPrompt({ name: "email", value: address, state: recover.state }), isCode("FLOW_DISABLED"));
+			await rejects(() => api.submitPrompt({ name: "email2", value: "john2@example.com", state: enroll.state }), isCode("FLOW_DISABLED"));
+			await rejects(() => api.submitPrompt({ name: "password", value: "bar", state: rotate.state }), isCode("FLOW_DISABLED"));
+			await rejects(() => api.submitPrompt({ name: "sms", value: "5551234567", state: subscribe.state }), isCode("FLOW_DISABLED"));
+			await rejects(() => api.submitPrompt({ name: "identity", value: true, state: remove.state }), isCode("FLOW_DISABLED"));
+			// The delete did not run.
+			ok(await storage.getIdentity(identity.id));
+			deepEqual(channelEmail.messages, []);
+		});
+
+		it("should stop a removal at its confirmation once the function returns false for its flow", async () => {
+			await seedIdentity({ name: "John Doe" }, async (seed) => [
+				...(await email.getIdentityComponent("email", "john.doe@example.com", true)),
+				...(await email2.getIdentityComponent("email2", "john.doe2@example.com", true)),
+				...(await password.getIdentityComponent("password", "foo", true, seed("password"))),
+			]);
+			const disabled = new Set<string>();
+			const api = new AuthDanceApi({ ...apiOptions, choreography: without(disabled) });
+			const { tokens, identity } = await signInAsJohnDoe(api);
+			const unenroll = await api.unenroll({ name: "email2", access_token: tokens.access_token });
+			disabled.add("unenroll");
+			await rejects(() => api.submitPrompt({ name: "email2", value: true, state: unenroll.state }), isCode("FLOW_DISABLED"));
+			ok((await storage.getIdentity(identity.id))?.components.some((c) => c.component === "email2"));
+		});
+
+		it("should disable a flow for one identity", async () => {
+			await johnDoe();
+			const suspended = await seedIdentity({ name: "Jane Doe", suspended: true }, async (seed) => [
+				...(await email.getIdentityComponent("email", "jane.doe@example.com", true)),
+				...(await password.getIdentityComponent("password", "foo", true, seed("password"))),
+			]);
+			const api = new AuthDanceApi({
+				...apiOptions,
+				// The answer changes only once the password proved control, so the address alone learns nothing.
+				choreography: ({ flow, path, identity }) =>
+					!(flow === "sign-in" && path.includes("password") && identity?.data?.suspended) && sequence("email", "password"),
+			});
+			const result1 = await api.signIn();
+			const result2 = await api.submitPrompt({ name: "email", value: "jane.doe@example.com", state: result1.state });
+			ok("state" in result2);
+			ok(promptType(result2) === "password");
+			await rejects(() => api.submitPrompt({ name: "password", value: "bar", state: result2.state }), isCode("INVALID_PROMPT_VALUE"));
+			await rejects(() => api.submitPrompt({ name: "password", value: "foo", state: result2.state }), isCode("FLOW_DISABLED"));
+			deepEqual(await storage.listSession(suspended.id), []);
+			await signInAsJohnDoe(api);
+		});
+
+		it("should disable a recover that has an entry in the recovery option", async () => {
+			await johnDoe();
+			const api = new AuthDanceApi({
+				...apiOptions,
+				choreography: without(new Set(["recover"])),
+				// With a function, the constructor does not check that the key is a step of the choreography.
+				recovery: { password: sequence("email") },
+			});
+			await rejects(() => api.recover({ name: "password" }), isCode("FLOW_DISABLED"));
+			await signInAsJohnDoe(api);
+		});
+
+		it("should stop a recovery after its dance once the function returns false for a recover", async () => {
+			await johnDoe();
+			const disabled = new Set<string>();
+			const api = new AuthDanceApi({ ...apiOptions, choreography: without(disabled) });
+			const result1 = await api.recover({ name: "password" });
+			const result2 = await api.submitPrompt({ name: "email", value: "john.doe@example.com", state: result1.state });
+			ok("state" in result2);
+			await api.sendPrompt({ name: "email", locale: "en", state: result2.state });
+			const code = channelEmail.messages.at(-1)!.content["text/x-code"];
+			const result3 = await api.submitPrompt({ name: "email", value: code, state: result2.state });
+			ok("state" in result3);
+			ok(promptType(result3) === "password");
+			disabled.add("recover");
+			// The recovery dance is complete. The step that collects the replacement walks no tree.
+			await rejects(() => api.submitPrompt({ name: "password", value: "bar", state: result3.state }), isCode("FLOW_DISABLED"));
+			await rejects(() => api.sendPrompt({ name: "email", locale: "en", state: result2.state }), isCode("FLOW_DISABLED"));
+			await rejects(() => api.back({ state: result3.state }), isCode("FLOW_DISABLED"));
 		});
 	});
 

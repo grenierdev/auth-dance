@@ -41,7 +41,7 @@ It throws the error of `jose` when `api.secret` is not valid base64url, and `Typ
 
 | Option                       | Type                                              | Default                      | Description |
 | ---------------------------- | ------------------------------------------------- | ---------------------------- | ----------- |
-| `choreography`               | `AuthDanceChoreography`                           | Required                     | The policy. Every complete path needs a step that proves control. |
+| `choreography`               | `AuthDanceChoreography \| AuthDanceChoreographyFunction` | Required              | The policy. Every complete path needs a step that proves control. A function returns the tree for the dance in progress, or `false` to disable the flow. See [A function in place of the tree](/docs/concepts/choreography#a-function-in-place-of-the-tree). |
 | `components`                 | `Record<string, AuthDanceComponent>`              | Required                     | What each step does, keyed by the name the choreography and the prompts use. |
 | `channels`                   | `Record<string, AuthDanceChannel>`                | Required                     | Where the library delivers a message, keyed by the channel name a component asks for. |
 | `secret`                     | `string`                                          | Required                     | The base64url key that encrypts the state of a flow. It signs nothing. |
@@ -96,6 +96,10 @@ See [Rate limits and proxies](/docs/guides/rate-limits).
 The state machine. Every flow method returns an `AuthDanceResponseState`: `{ state, prompt, expireAt }`. Each method raises an `AuthDanceError` for a failure the application can act on, and wraps any other failure in `AuthDanceUnknownError`, with the original in `cause`.
 
 The constructor raises `TypeError` for a refused key, a bad issuer or a scope name that is not a scope token, `UnknownComponentError` for a step that `components` does not declare, and `InvalidChoreographyError` for a path with no step that proves control or a bad `recovery` entry.
+
+The constructor never calls a choreography function. A flow checks each tree that the function returns before it uses it, and raises the same errors. With a function, the constructor also does not check that a key of `recovery` is a step of the choreography.
+
+Each flow method, `submitPrompt`, `sendPrompt` and `back` raise `FlowDisabledError` when the choreography function returns `false` for the flow.
 
 ### Flows
 
@@ -207,6 +211,14 @@ The three adapters are `AuthDanceIdentityProvider`, `AuthDanceKvProvider` and `A
 ## Component interface
 
 `AuthDanceComponent` and `AuthDanceComponentContext` define a step. See [Write a custom component](/docs/guides/custom-component).
+
+## Choreography function
+
+| Type                             | Description |
+| -------------------------------- | ----------- |
+| `AuthDanceChoreographyFunction`  | `(context: AuthDanceChoreographyContext) => AuthDanceChoreography \| false`, or a promise of it. `false` disables the flow. The library can call it more than one time for one request. |
+| `AuthDanceChoreographyContext`   | `{ flow, path, identity? }`. `flow` is an `AuthDanceChoreographyFlow`. `path` holds the steps already done. `identity` is the identity as it stands, once the library holds one. |
+| `AuthDanceChoreographyFlow`      | `"sign-in" \| "sign-up" \| "enroll" \| "unenroll" \| "rotate" \| "recover" \| "subscribe" \| "unsubscribe" \| "delete"`. |
 
 ## One-time code helpers
 
