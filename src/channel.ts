@@ -36,8 +36,8 @@ export interface AuthDanceChannel {
 	 * into `InvalidPromptValueError`.
 	 *
 	 * @param channel The name to store the record under.
-	 * @param value The recipient the owner submitted, trimmed: a string of 1 to 320 characters with no control
-	 * character.
+	 * @param value The recipient the owner submitted, trimmed: a string that is not empty, with no control character.
+	 * The library sets no maximum length. A channel that needs one refuses the value here.
 	 * @param confirmed Whether the owner already proved control of `value`.
 	 */
 	getIdentityChannel(channel: string, value: unknown, confirmed: boolean): Promise<AuthDanceIdentityChannel>;

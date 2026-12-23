@@ -2924,10 +2924,20 @@ describe("Api", () => {
 		it("should refuse a recipient that is not one clean string", async () => {
 			// The audit PoC: an array and a header injection reached the delivery adapter as they came.
 			const started = await startSubscribe(api, "sms");
-			for (const value of [["a@x", "b@x"], { to: "a@x" }, "victim@example.com\r\nBcc: other@example.com", "", "x".repeat(321)]) {
+			for (const value of [["a@x", "b@x"], { to: "a@x" }, "victim@example.com\r\nBcc: other@example.com", "", "  "]) {
 				await rejects(() => api.submitPrompt({ name: "sms", value, state: started.state }), failsWith("INVALID_PROMPT_VALUE"));
 			}
 			deepEqual(channelSms.messages, []);
+		});
+
+		it("should take a recipient of any length", async () => {
+			// A push subscription, an endpoint and two keys, is longer than any email address.
+			const recipient = JSON.stringify({ endpoint: `https://push.example.com/${"x".repeat(2000)}`, p256dh: "y", auth: "z" });
+			const started = await startSubscribe(api, "sms");
+			const result1 = await api.submitPrompt({ name: "sms", value: recipient, state: started.state });
+			ok("state" in result1);
+			await api.sendPrompt({ name: "sms", locale: "en", state: result1.state });
+			deepEqual(channelSms.messages[0].recipient.data, { sms: recipient });
 		});
 
 		it("should store the record the channel builds, and send the code to it", async () => {

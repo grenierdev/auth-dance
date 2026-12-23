@@ -71,7 +71,7 @@ A completed rotation deletes every other session of the identity, and the grants
 
 ## Subscribe
 
-`subscribe(name)` attaches a channel, for example SMS. The prompt comes from the channel and collects the recipient. The library refuses a recipient that is not a string of 1 to 320 characters, or that holds a control character. The channel then turns the recipient into a channel record. The library delivers a one-time code over the new channel to that recipient, so the validation proves control of it.
+`subscribe(name)` attaches a channel, for example SMS. The prompt comes from the channel and collects the recipient. The library refuses a recipient that is not a string, that is empty, or that holds a control character. It sets no maximum length: a channel that needs one refuses the value. The channel then turns the recipient into a channel record. The library delivers a one-time code over the new channel to that recipient, so the validation proves control of it.
 
 ## Unsubscribe
 

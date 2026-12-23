@@ -1583,11 +1583,12 @@ export class AuthDanceApi {
 	}
 
 	// The guard every recipient passes before any channel reads it, so a channel that forgets to validate still gets a
-	// clean value: a string of 1 to 320 characters, the longest email address, with no control character and no line
-	// or paragraph separator.
+	// clean value: a string that is not empty, with no control character and no line or paragraph separator. The guard
+	// sets no maximum length. Only the channel knows how long its recipients are: a push subscription is longer than any
+	// email address.
 	#recipientValue(name: string, value: unknown): string {
 		const recipient = typeof value === "string" ? value.trim() : "";
-		if (recipient.length < 1 || recipient.length > 320 || /[\p{Cc}\u2028\u2029]/u.test(recipient)) {
+		if (recipient === "" || /[\p{Cc}\u2028\u2029]/u.test(recipient)) {
 			throw new InvalidPromptValueError(name);
 		}
 		return recipient;
@@ -2243,7 +2244,7 @@ export class AuthDanceApi {
 	 * This flow needs a fresh sign-in. Past the elevated window it raises `FreshSignInRequiredError`.
 	 *
 	 * The prompt collects the recipient, a phone number for example. The library refuses a recipient that is not a
-	 * string of 1 to 320 characters, or that holds a control character. It then hands the recipient to
+	 * string, that is empty, or that holds a control character. It then hands the recipient to
 	 * `getIdentityChannel` of the channel, and stores the record that method returns. The library then confirms the
 	 * new channel with a one-time code. It delivers that code over the channel being subscribed, to that record, so
 	 * the validation proves control of that recipient.
